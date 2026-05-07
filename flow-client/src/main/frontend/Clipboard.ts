@@ -28,7 +28,7 @@ interface ClipboardElementState {
   image?: HTMLElement;
 }
 
-const elementState: WeakMap<HTMLElement, ClipboardElementState> = new WeakMap();
+const elementState = new WeakMap<HTMLElement, ClipboardElementState>();
 
 function stateOf(element: HTMLElement): ClipboardElementState {
   let state = elementState.get(element);
@@ -110,9 +110,9 @@ function installPasteHandler(element: HTMLElement): void {
     const html = data?.getData('text/html') || null;
     const fileObjs: File[] = [];
     if (data) {
-      for (let i = 0; i < data.items.length; i++) {
-        if (data.items[i].kind === 'file') {
-          const file = data.items[i].getAsFile();
+      for (const item of data.items) {
+        if (item.kind === 'file') {
+          const file = item.getAsFile();
           if (file) {
             fileObjs.push(file);
           }
