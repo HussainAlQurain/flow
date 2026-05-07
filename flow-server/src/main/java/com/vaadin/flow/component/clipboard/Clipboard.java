@@ -283,15 +283,35 @@ public final class Clipboard implements Serializable {
 
     // --- Paste / copy / cut listeners --------------------------------------
 
+    private record PasteFileMeta(String name, String mimeType,
+            long size) implements Serializable {
+    }
+
+    private record PasteStartDetail(@Nullable String text,
+            @Nullable String html,
+            List<PasteFileMeta> files) implements Serializable {
+    }
+
+    private record PasteFailedDetail(String name, String mimeType, long size,
+            String reason) implements Serializable {
+    }
+
+    private record PasteCompleteDetail(@Nullable String text,
+            @Nullable String html, int fileCount,
+            int succeededCount) implements Serializable {
+    }
+
     /**
-     * Adds a paste listener to {@code target}. The browser's native paste event
-     * on the target is forwarded to the server with text, HTML and any pasted
-     * files. Files are uploaded via the standard Flow upload path and exposed
-     * as {@link ClipboardFile} instances on the event.
+     * Adds a paste listener to {@code target}. Each pasted file is buffered in
+     * memory and exposed as a {@link ClipboardFile} on the resulting
+     * {@link ClipboardEvent}. Suitable for small pastes; for larger ones use
+     * {@link #addPasteListener(Component, UploadHandler, SerializableConsumer)}
+     * with a streaming handler.
      * <p>
-     * Multiple paste events on the same target are dispatched independently and
-     * in order: each call to the listener corresponds to exactly one browser
-     * paste.
+     * The listener fires once per paste, after every pasted file has been
+     * uploaded (or has failed). Failures are reported via
+     * {@link #addPasteFailedListener}; failed files do not appear in
+     * {@link ClipboardEvent#getFiles()}.
      *
      * @param target
      *            the component to attach the paste handler to, not {@code null}
@@ -307,40 +327,167 @@ public final class Clipboard implements Serializable {
         Objects.requireNonNull(target, "target must not be null");
         Objects.requireNonNull(listener, "listener must not be null");
         Element element = target.getElement();
-        PasteState pasteState = new PasteState(listener);
-        element.setAttribute("__clipboard-paste-upload",
-                UploadHandler.inMemory((UploadMetadata metadata,
+        PasteState pasteState = new PasteState();
+        UploadHandler defaultHandler = UploadHandler
+                .inMemory((UploadMetadata metadata,
                         byte[] data) -> pasteState.addFile(new ClipboardFile(
                                 metadata.fileName(), metadata.contentType(),
-                                metadata.contentLength(), data))));
-        ReturnChannelRegistration channel = element.getNode()
-                .getFeature(ReturnChannelMap.class).registerChannel(args -> {
-                    String text = textOrNull(args, 0);
-                    String html = textOrNull(args, 1);
-                    int fileCount = args.get(2).asInt();
-                    pasteState.setTextData(text, html, fileCount);
-                });
-        element.executeJs(
-                "window.Vaadin.Flow.clipboard.setupPasteListener(this, $0)",
-                channel).then(ignored -> {
-                }, err -> LOGGER.debug(
-                        "Client-side clipboard.setupPasteListener failed: {}",
-                        err));
-        return Registration.once(() -> {
-            channel.remove();
-            element.removeAttribute("__clipboard-paste-upload");
-            element.executeJs(
-                    "window.Vaadin.Flow.clipboard.cleanupPasteListener(this)")
-                    .then(ignored -> {
-                    }, err -> LOGGER.debug(
-                            "Client-side clipboard.cleanupPasteListener failed: {}",
-                            err));
-        });
+                                metadata.contentLength(), data)));
+        return registerPasteCompleteListener(target, defaultHandler, pasteState,
+                listener);
     }
 
-    private static @Nullable String textOrNull(JsonNode args, int index) {
-        JsonNode node = args.get(index);
-        return node == null || node.isNull() ? null : node.asText();
+    /**
+     * Adds a paste listener to {@code target} with a custom
+     * {@link UploadHandler}. The handler receives every pasted file's bytes
+     * directly — use this to stream large pastes to disk, enforce size limits,
+     * or wire {@link com.vaadin.flow.server.streams.TransferProgressListener}
+     * for fine-grained progress reporting.
+     * <p>
+     * Because the handler owns the file content, the {@link ClipboardEvent}
+     * delivered to {@code listener} carries text and HTML only —
+     * {@link ClipboardEvent#getFiles()} is always empty. The listener still
+     * fires once per paste, after the handler has finished processing every
+     * file (successful or failed).
+     *
+     * @param target
+     *            the component to attach the paste handler to, not {@code null}
+     * @param uploadHandler
+     *            the upload handler that consumes pasted file bytes, not
+     *            {@code null}
+     * @param listener
+     *            invoked on the UI thread when the user pastes into the target,
+     *            not {@code null}
+     * @return a registration for removing the listener
+     * @throws NullPointerException
+     *             if any argument is {@code null}
+     */
+    public static Registration addPasteListener(Component target,
+            UploadHandler uploadHandler,
+            SerializableConsumer<ClipboardEvent> listener) {
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(uploadHandler, "uploadHandler must not be null");
+        Objects.requireNonNull(listener, "listener must not be null");
+        return registerPasteCompleteListener(target, uploadHandler, null,
+                listener);
+    }
+
+    /**
+     * Adds a listener that fires the moment the browser dispatches a paste
+     * event on {@code target}, before any pasted file has been uploaded. The
+     * event carries text, HTML, and metadata for each pasted file (name, MIME
+     * type, size) but no bytes.
+     * <p>
+     * Use this hook to show a progress indicator at the start of a paste — pair
+     * it with {@link #addPasteListener} (fires after uploads complete) and
+     * {@link #addPasteFailedListener} (fires per failed file) to dismiss the
+     * indicator on success or failure.
+     *
+     * @param target
+     *            the component to attach the listener to, not {@code null}
+     * @param listener
+     *            invoked on the UI thread when a paste begins, not {@code null}
+     * @return a registration for removing the listener
+     * @throws NullPointerException
+     *             if {@code target} or {@code listener} is {@code null}
+     */
+    public static Registration addPasteStartListener(Component target,
+            SerializableConsumer<ClipboardPasteStartEvent> listener) {
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(listener, "listener must not be null");
+        Element element = target.getElement();
+        Registration handlerInstall = ensurePasteHandlerInstalled(element);
+        DomListenerRegistration domReg = element
+                .addEventListener("vaadin-clipboard-paste-start", domEvent -> {
+                    PasteStartDetail detail = domEvent
+                            .getEventDetail(PasteStartDetail.class);
+                    listener.accept(new ClipboardPasteStartEvent(detail.text(),
+                            detail.html(), toFileInfos(detail.files())));
+                }).addEventDetail();
+        return Registration.combine(domReg, handlerInstall);
+    }
+
+    /**
+     * Adds a listener that fires when uploading a single pasted file fails on
+     * the client. The remaining files in the same paste continue uploading; one
+     * event is fired per failed file.
+     *
+     * @param target
+     *            the component to attach the listener to, not {@code null}
+     * @param listener
+     *            invoked on the UI thread for each failed file, not
+     *            {@code null}
+     * @return a registration for removing the listener
+     * @throws NullPointerException
+     *             if {@code target} or {@code listener} is {@code null}
+     */
+    public static Registration addPasteFailedListener(Component target,
+            SerializableConsumer<ClipboardPasteFailedEvent> listener) {
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(listener, "listener must not be null");
+        Element element = target.getElement();
+        Registration handlerInstall = ensurePasteHandlerInstalled(element);
+        DomListenerRegistration domReg = element
+                .addEventListener("vaadin-clipboard-paste-failed", domEvent -> {
+                    PasteFailedDetail detail = domEvent
+                            .getEventDetail(PasteFailedDetail.class);
+                    listener.accept(new ClipboardPasteFailedEvent(
+                            new ClipboardFileInfo(detail.name(),
+                                    detail.mimeType(), detail.size()),
+                            detail.reason()));
+                }).addEventDetail();
+        return Registration.combine(domReg, handlerInstall);
+    }
+
+    private static Registration registerPasteCompleteListener(Component target,
+            UploadHandler uploadHandler, @Nullable PasteState pasteState,
+            SerializableConsumer<ClipboardEvent> listener) {
+        Element element = target.getElement();
+        element.setAttribute("__clipboard-paste-upload", uploadHandler);
+        Registration handlerInstall = ensurePasteHandlerInstalled(element);
+        DomListenerRegistration domReg = element.addEventListener(
+                "vaadin-clipboard-paste-complete", domEvent -> {
+                    PasteCompleteDetail detail = domEvent
+                            .getEventDetail(PasteCompleteDetail.class);
+                    if (pasteState != null) {
+                        pasteState.complete(detail.text(), detail.html(),
+                                detail.succeededCount(), listener);
+                    } else {
+                        listener.accept(new ClipboardEvent(ClipboardEvent.PASTE,
+                                detail.text(), detail.html(), List.of()));
+                    }
+                }).addEventDetail();
+        return Registration.combine(domReg,
+                () -> element.removeAttribute("__clipboard-paste-upload"),
+                handlerInstall);
+    }
+
+    private static Registration ensurePasteHandlerInstalled(Element element) {
+        element.executeJs(
+                "window.Vaadin.Flow.clipboard.ensurePasteHandler(this)")
+                .then(ignored -> {
+                }, err -> LOGGER.debug(
+                        "Client-side clipboard.ensurePasteHandler failed: {}",
+                        err));
+        return Registration.once(() -> element.executeJs(
+                "window.Vaadin.Flow.clipboard.releasePasteHandler(this)")
+                .then(ignored -> {
+                }, err -> LOGGER.debug(
+                        "Client-side clipboard.releasePasteHandler failed: {}",
+                        err)));
+    }
+
+    private static List<ClipboardFileInfo> toFileInfos(
+            @Nullable List<PasteFileMeta> files) {
+        if (files == null || files.isEmpty()) {
+            return List.of();
+        }
+        List<ClipboardFileInfo> result = new ArrayList<>(files.size());
+        for (PasteFileMeta meta : files) {
+            result.add(new ClipboardFileInfo(meta.name(), meta.mimeType(),
+                    meta.size()));
+        }
+        return result;
     }
 
     /**
@@ -449,32 +596,32 @@ public final class Clipboard implements Serializable {
     }
 
     /**
-     * Coordinates the asynchronous arrival of text/HTML metadata and uploaded
-     * file bytes for a single paste event, then resets so the next paste can
-     * re-use the same state.
+     * Accumulates uploaded file bytes for a single paste event and dispatches
+     * the {@link ClipboardEvent} once the client signals completion. Used only
+     * by the in-memory variant of {@code addPasteListener}; the
+     * pluggable-handler variant skips this state entirely because the user's
+     * handler owns the bytes.
      * <p>
-     * The browser-side flow uploads each pasted file via {@code fetch} and only
-     * afterwards invokes the return channel with text + file count, so files
-     * normally arrive on the server first and {@code setTextData} triggers the
-     * dispatch. The reverse order is also handled correctly — the dispatch
-     * fires whenever the running file count reaches the announced count.
+     * The browser uploads each pasted file via {@code fetch} and only
+     * afterwards dispatches the {@code vaadin-clipboard-paste-complete} DOM
+     * event, so uploaded files normally arrive on the server before completion.
+     * Either order is handled correctly — dispatch fires once the running file
+     * count reaches the announced succeeded count.
      */
     static final class PasteState implements Serializable {
-        private final SerializableConsumer<ClipboardEvent> listener;
         private @Nullable String text;
         private @Nullable String html;
         private int expectedFileCount = -1;
+        private @Nullable SerializableConsumer<ClipboardEvent> pendingListener;
         private final List<ClipboardFile> files = new ArrayList<>();
 
-        PasteState(SerializableConsumer<ClipboardEvent> listener) {
-            this.listener = listener;
-        }
-
-        synchronized void setTextData(@Nullable String text,
-                @Nullable String html, int fileCount) {
+        synchronized void complete(@Nullable String text, @Nullable String html,
+                int succeededCount,
+                SerializableConsumer<ClipboardEvent> listener) {
             this.text = text;
             this.html = html;
-            this.expectedFileCount = fileCount;
+            this.expectedFileCount = succeededCount;
+            this.pendingListener = listener;
             tryDispatch();
         }
 
@@ -484,17 +631,20 @@ public final class Clipboard implements Serializable {
         }
 
         private void tryDispatch() {
-            if (expectedFileCount < 0 || files.size() < expectedFileCount) {
+            if (pendingListener == null || expectedFileCount < 0
+                    || files.size() < expectedFileCount) {
                 return;
             }
             String dispatchText = text;
             String dispatchHtml = html;
             List<ClipboardFile> dispatchFiles = new ArrayList<>(files);
+            SerializableConsumer<ClipboardEvent> dispatchListener = pendingListener;
             text = null;
             html = null;
             expectedFileCount = -1;
+            pendingListener = null;
             files.clear();
-            listener.accept(new ClipboardEvent(ClipboardEvent.PASTE,
+            dispatchListener.accept(new ClipboardEvent(ClipboardEvent.PASTE,
                     dispatchText, dispatchHtml, dispatchFiles));
         }
     }

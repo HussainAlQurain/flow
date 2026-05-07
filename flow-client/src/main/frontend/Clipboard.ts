@@ -22,10 +22,10 @@ type VaadinClipboardAvailability = 'AVAILABLE' | 'UNSUPPORTED' | 'UNKNOWN';
 // reload).
 interface ClipboardElementState {
   clickHandler?: (e: MouseEvent) => void;
-  pasteHandler?: (e: ClipboardEvent) => void;
+  pasteHandler?: (e: ClipboardEvent) => void | Promise<void>;
+  pasteRefCount?: number;
   source?: HTMLElement;
   image?: HTMLElement;
-  text?: string;
 }
 
 const elementState: WeakMap<HTMLElement, ClipboardElementState> = new WeakMap();
@@ -90,6 +90,90 @@ function resolveAvailability(): VaadinClipboardAvailability {
     }
   }
   return 'AVAILABLE';
+}
+
+// Installs the paste handler if not already installed and bumps the ref
+// count. The handler is shared across every server-side paste listener
+// (start / failed / complete) on the same element and is released when the
+// last listener is removed.
+function installPasteHandler(element: HTMLElement): void {
+  const state = stateOf(element);
+  if (state.pasteHandler) {
+    state.pasteRefCount = (state.pasteRefCount ?? 0) + 1;
+    return;
+  }
+  state.pasteRefCount = 1;
+  state.pasteHandler = async (e: ClipboardEvent) => {
+    e.preventDefault();
+    const data = e.clipboardData;
+    const text = data?.getData('text/plain') || null;
+    const html = data?.getData('text/html') || null;
+    const fileObjs: File[] = [];
+    if (data) {
+      for (let i = 0; i < data.items.length; i++) {
+        if (data.items[i].kind === 'file') {
+          const file = data.items[i].getAsFile();
+          if (file) {
+            fileObjs.push(file);
+          }
+        }
+      }
+    }
+    const fileMeta = fileObjs.map((f) => ({
+      name: f.name || 'pasted-file',
+      mimeType: f.type || '',
+      size: f.size || 0
+    }));
+
+    element.dispatchEvent(
+      new CustomEvent('vaadin-clipboard-paste-start', {
+        detail: { text, html, files: fileMeta }
+      })
+    );
+
+    let succeededCount = 0;
+    const uploadUrl = element.getAttribute('__clipboard-paste-upload');
+    if (uploadUrl && fileObjs.length > 0) {
+      for (let i = 0; i < fileObjs.length; i++) {
+        const file = fileObjs[i];
+        const fd = new FormData();
+        fd.append('file', file, file.name || 'pasted-file');
+        try {
+          const response = await fetch(uploadUrl, { method: 'POST', body: fd });
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+          succeededCount++;
+        } catch (err) {
+          element.dispatchEvent(
+            new CustomEvent('vaadin-clipboard-paste-failed', {
+              detail: { ...fileMeta[i], reason: String(err) }
+            })
+          );
+        }
+      }
+    }
+
+    element.dispatchEvent(
+      new CustomEvent('vaadin-clipboard-paste-complete', {
+        detail: { text, html, fileCount: fileObjs.length, succeededCount }
+      })
+    );
+  };
+  element.addEventListener('paste', state.pasteHandler);
+}
+
+function releasePasteHandler(element: HTMLElement): void {
+  const state = elementState.get(element);
+  if (!state || !state.pasteHandler) {
+    return;
+  }
+  state.pasteRefCount = (state.pasteRefCount ?? 1) - 1;
+  if (state.pasteRefCount <= 0) {
+    element.removeEventListener('paste', state.pasteHandler);
+    state.pasteHandler = undefined;
+    state.pasteRefCount = 0;
+  }
 }
 
 const $wnd = window as any;
@@ -159,51 +243,12 @@ $wnd.Vaadin.Flow.clipboard = {
     }
   },
 
-  setupPasteListener(
-    element: HTMLElement,
-    channel: (text: string | null, html: string | null, fileCount: number) => void
-  ): void {
-    const state = stateOf(element);
-    if (state.pasteHandler) {
-      element.removeEventListener('paste', state.pasteHandler);
-    }
-    state.pasteHandler = async (e: ClipboardEvent) => {
-      e.preventDefault();
-      const data = e.clipboardData;
-      if (!data) {
-        channel(null, null, 0);
-        return;
-      }
-      const text = data.getData('text/plain') || null;
-      const html = data.getData('text/html') || null;
-      const files: File[] = [];
-      for (let i = 0; i < data.items.length; i++) {
-        if (data.items[i].kind === 'file') {
-          const file = data.items[i].getAsFile();
-          if (file) {
-            files.push(file);
-          }
-        }
-      }
-      const uploadUrl = element.getAttribute('__clipboard-paste-upload');
-      if (uploadUrl && files.length > 0) {
-        for (const file of files) {
-          const fd = new FormData();
-          fd.append('file', file, file.name || 'pasted-file');
-          await fetch(uploadUrl, { method: 'POST', body: fd });
-        }
-      }
-      channel(text, html, files.length);
-    };
-    element.addEventListener('paste', state.pasteHandler);
+  ensurePasteHandler(element: HTMLElement): void {
+    installPasteHandler(element);
   },
 
-  cleanupPasteListener(element: HTMLElement): void {
-    const state = elementState.get(element);
-    if (state?.pasteHandler) {
-      element.removeEventListener('paste', state.pasteHandler);
-      state.pasteHandler = undefined;
-    }
+  releasePasteHandler(element: HTMLElement): void {
+    releasePasteHandler(element);
   },
 
   queryAvailability(): VaadinClipboardAvailability {

@@ -175,36 +175,57 @@ public class ClipboardTest {
         Assert.assertNotNull(reg);
     }
 
-    // PasteState dispatch ordering — files always arrive before setTextData
-    // in production because the JS awaits all uploads before invoking the
-    // return channel; the reverse order is also exercised for resilience.
+    @Test
+    public void addPasteStartListener_returnsNonNullRegistration() {
+        TestDiv div = new TestDiv();
+        ui.add(div);
+        Registration reg = Clipboard.addPasteStartListener(div, e -> {
+        });
+        Assert.assertNotNull(reg);
+        Assert.assertTrue("Should call ensurePasteHandler",
+                anyInvocationContains("clipboard.ensurePasteHandler"));
+    }
 
     @Test
-    public void pasteState_filesBeforeText_dispatchesAfterTextDataArrives() {
+    public void addPasteFailedListener_returnsNonNullRegistration() {
+        TestDiv div = new TestDiv();
+        ui.add(div);
+        Registration reg = Clipboard.addPasteFailedListener(div, e -> {
+        });
+        Assert.assertNotNull(reg);
+        Assert.assertTrue("Should call ensurePasteHandler",
+                anyInvocationContains("clipboard.ensurePasteHandler"));
+    }
+
+    // PasteState coordination: the in-memory addPasteListener variant buffers
+    // bytes via UploadHandler.inMemory and dispatches on paste-complete once
+    // the running file count matches the announced succeeded count.
+
+    @Test
+    public void pasteState_filesBeforeComplete_dispatchesAfterCompleteArrives() {
         AtomicReference<ClipboardEvent> received = new AtomicReference<>();
-        Clipboard.PasteState state = new Clipboard.PasteState(received::set);
+        Clipboard.PasteState state = new Clipboard.PasteState();
 
         state.addFile(
                 new ClipboardFile("a.png", "image/png", 10, new byte[10]));
         state.addFile(
                 new ClipboardFile("b.png", "image/png", 20, new byte[20]));
-        Assert.assertNull("Should wait for text data", received.get());
+        Assert.assertNull("Should wait for paste-complete", received.get());
 
-        state.setTextData("text", "<b>text</b>", 2);
+        state.complete("text", "<b>text</b>", 2, received::set);
 
-        Assert.assertNotNull("Should dispatch once text data arrives",
-                received.get());
+        Assert.assertNotNull(received.get());
         Assert.assertEquals(2, received.get().getFiles().size());
         Assert.assertEquals("text", received.get().getText());
         Assert.assertEquals("<b>text</b>", received.get().getHtml());
     }
 
     @Test
-    public void pasteState_textBeforeFiles_dispatchesAfterFilesArrive() {
+    public void pasteState_completeBeforeFiles_dispatchesAfterFilesArrive() {
         AtomicReference<ClipboardEvent> received = new AtomicReference<>();
-        Clipboard.PasteState state = new Clipboard.PasteState(received::set);
+        Clipboard.PasteState state = new Clipboard.PasteState();
 
-        state.setTextData("text", null, 2);
+        state.complete("text", null, 2, received::set);
         Assert.assertNull("Should wait for files", received.get());
         state.addFile(
                 new ClipboardFile("a.png", "image/png", 10, new byte[10]));
@@ -219,9 +240,9 @@ public class ClipboardTest {
     @Test
     public void pasteState_noFiles_dispatchesImmediately() {
         AtomicReference<ClipboardEvent> received = new AtomicReference<>();
-        Clipboard.PasteState state = new Clipboard.PasteState(received::set);
+        Clipboard.PasteState state = new Clipboard.PasteState();
 
-        state.setTextData("text", null, 0);
+        state.complete("text", null, 0, received::set);
 
         Assert.assertNotNull(received.get());
         Assert.assertEquals("paste", received.get().getType());
@@ -232,19 +253,38 @@ public class ClipboardTest {
     @Test
     public void pasteState_secondPaste_dispatchesIndependently() {
         AtomicReference<ClipboardEvent> last = new AtomicReference<>();
-        Clipboard.PasteState state = new Clipboard.PasteState(last::set);
+        Clipboard.PasteState state = new Clipboard.PasteState();
 
         state.addFile(
                 new ClipboardFile("a.png", "image/png", 10, new byte[10]));
-        state.setTextData("first", null, 1);
+        state.complete("first", null, 1, last::set);
         Assert.assertEquals("first", last.get().getText());
         Assert.assertEquals(1, last.get().getFiles().size());
 
         state.addFile(
                 new ClipboardFile("b.png", "image/png", 20, new byte[20]));
-        state.setTextData("second", null, 1);
+        state.complete("second", null, 1, last::set);
         Assert.assertEquals("second", last.get().getText());
         Assert.assertEquals(1, last.get().getFiles().size());
+    }
+
+    @Test
+    public void pasteState_failedFilesExcluded_dispatchesAtSucceededCount() {
+        // 3 files were pasted; 2 succeeded, 1 failed. Only 2 ClipboardFiles
+        // arrive on the server (failed files don't reach the upload handler).
+        // Dispatch must fire at succeededCount = 2, not original count = 3.
+        AtomicReference<ClipboardEvent> received = new AtomicReference<>();
+        Clipboard.PasteState state = new Clipboard.PasteState();
+
+        state.addFile(
+                new ClipboardFile("a.png", "image/png", 10, new byte[10]));
+        state.addFile(
+                new ClipboardFile("b.png", "image/png", 20, new byte[20]));
+        state.complete("text", null, 2, received::set);
+
+        Assert.assertNotNull("Dispatch should fire on succeededCount match",
+                received.get());
+        Assert.assertEquals(2, received.get().getFiles().size());
     }
 
     private boolean anyInvocationContains(String fragment) {
