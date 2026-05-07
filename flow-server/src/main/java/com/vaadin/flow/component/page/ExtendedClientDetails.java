@@ -26,6 +26,7 @@ import tools.jackson.databind.node.JsonNodeType;
 import tools.jackson.databind.node.ObjectNode;
 
 import com.vaadin.flow.component.UI;
+import com.vaadin.flow.component.clipboard.ClipboardAvailability;
 import com.vaadin.flow.component.geolocation.GeolocationAvailability;
 import com.vaadin.flow.function.SerializableConsumer;
 import com.vaadin.flow.server.VaadinSession;
@@ -504,6 +505,15 @@ public class ExtendedClientDetails implements Serializable {
             try {
                 ui.getInternals().setGeolocationAvailability(
                         GeolocationAvailability.valueOf(ga));
+            } catch (IllegalArgumentException e) {
+                // unknown value; leave the current availability alone
+            }
+        }
+        String ca = getStringElseNull.apply("v-ca");
+        if (ca != null) {
+            try {
+                ui.getInternals().setClipboardAvailability(
+                        ClipboardAvailability.valueOf(ca));
             } catch (IllegalArgumentException e) {
                 // unknown value; leave the current availability alone
             }

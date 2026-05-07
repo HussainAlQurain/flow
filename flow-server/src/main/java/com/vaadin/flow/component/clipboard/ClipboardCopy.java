@@ -13,49 +13,47 @@
  * License for the specific language governing permissions and limitations under
  * the License.
  */
-package com.vaadin.flow.component.page;
+package com.vaadin.flow.component.clipboard;
 
 import java.io.Serializable;
 
+import com.vaadin.flow.component.Component;
 import com.vaadin.flow.dom.Element;
 import com.vaadin.flow.shared.Registration;
 
 /**
  * Handle for a client-side click-to-copy registration created by
- * {@link Clipboard#copyOnClick(com.vaadin.flow.component.Component, String)}.
+ * {@link Clipboard#copyOnClick(Component, String)} (and overloads).
  * <p>
- * Allows updating the text that will be copied and removing the click handler
- * when no longer needed.
+ * Use {@link #setValue(String)} to push a new text value to the client without
+ * re-installing the handler. Call {@link #remove()} to detach the click
+ * handler when the trigger should no longer copy.
  */
-public class ClipboardCopy implements Registration, Serializable {
+public final class ClipboardCopy implements Registration, Serializable {
 
     static final String CLIPBOARD_TEXT_PROPERTY = "__clipboardText";
 
     private final Element triggerElement;
     private final Registration cleanupRegistration;
 
-    /**
-     * Creates a new clipboard copy handle.
-     *
-     * @param triggerElement
-     *            the element that has the click handler installed
-     * @param cleanupRegistration
-     *            the registration to call when removing the click handler
-     */
     ClipboardCopy(Element triggerElement, Registration cleanupRegistration) {
         this.triggerElement = triggerElement;
         this.cleanupRegistration = cleanupRegistration;
     }
 
     /**
-     * Updates the text that will be copied to the clipboard when the trigger
-     * element is clicked.
+     * Updates the text that will be copied when the trigger element is
+     * clicked. The new value is synchronized to the client without a server
+     * round-trip on click.
      * <p>
-     * The new value is pushed to the client-side so the copy operation can
-     * execute without a server round-trip.
+     * Only meaningful for handles returned by the {@code copyOnClick} string
+     * overloads. For {@code copyOnClick(trigger, sourceComponent)} and
+     * {@code copyImageOnClick}, the value is read live from the source on
+     * each click and this setter has no effect.
      *
      * @param text
-     *            the new text to copy, or an empty string if {@code null}
+     *            the new text to copy; {@code null} is treated as an empty
+     *            string
      */
     public void setValue(String text) {
         triggerElement.setProperty(CLIPBOARD_TEXT_PROPERTY,
@@ -63,7 +61,8 @@ public class ClipboardCopy implements Registration, Serializable {
     }
 
     /**
-     * Removes the client-side click handler and cleans up associated resources.
+     * Removes the client-side click handler and releases any return channels
+     * registered for success/error callbacks. Idempotent.
      */
     @Override
     public void remove() {

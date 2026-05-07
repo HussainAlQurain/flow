@@ -13,35 +13,24 @@
  * License for the specific language governing permissions and limitations under
  * the License.
  */
-package com.vaadin.flow.component.page;
+package com.vaadin.flow.component.clipboard;
 
 import java.io.Serializable;
 
 /**
- * Represents a file received from a clipboard paste event.
+ * A file or image delivered by the browser as part of a paste event.
  * <p>
- * Contains the file name, MIME type, size, and raw byte data of the pasted
- * file.
+ * The byte array returned by {@link #getData()} is the file's content as
+ * uploaded from the browser; it is owned by this object and not defensively
+ * copied. Treat it as read-only.
  */
-public class ClipboardFile implements Serializable {
+public final class ClipboardFile implements Serializable {
 
     private final String fileName;
     private final String contentType;
     private final long size;
     private final byte[] data;
 
-    /**
-     * Creates a new clipboard file.
-     *
-     * @param fileName
-     *            the name of the file
-     * @param contentType
-     *            the MIME type of the file
-     * @param size
-     *            the size of the file in bytes
-     * @param data
-     *            the raw byte data of the file
-     */
     ClipboardFile(String fileName, String contentType, long size, byte[] data) {
         this.fileName = fileName;
         this.contentType = contentType;
@@ -50,7 +39,8 @@ public class ClipboardFile implements Serializable {
     }
 
     /**
-     * Gets the name of the file.
+     * Returns the original file name reported by the browser. Pasted images
+     * typically arrive as {@code image.png}.
      *
      * @return the file name
      */
@@ -59,16 +49,16 @@ public class ClipboardFile implements Serializable {
     }
 
     /**
-     * Gets the MIME type of the file.
+     * Returns the MIME type reported by the browser, e.g. {@code image/png}.
      *
-     * @return the MIME type, e.g. "image/png"
+     * @return the MIME type
      */
     public String getMimeType() {
         return contentType;
     }
 
     /**
-     * Gets the size of the file in bytes.
+     * Returns the file size in bytes.
      *
      * @return the file size
      */
@@ -77,9 +67,9 @@ public class ClipboardFile implements Serializable {
     }
 
     /**
-     * Gets the raw byte data of the file.
+     * Returns the raw file bytes. Owned by this object — do not modify.
      *
-     * @return the file data
+     * @return the file content
      */
     public byte[] getData() {
         return data;

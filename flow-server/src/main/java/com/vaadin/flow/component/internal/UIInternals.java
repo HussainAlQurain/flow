@@ -45,6 +45,7 @@ import com.vaadin.flow.component.HeartbeatEvent;
 import com.vaadin.flow.component.HeartbeatListener;
 import com.vaadin.flow.component.Tag;
 import com.vaadin.flow.component.UI;
+import com.vaadin.flow.component.clipboard.ClipboardAvailability;
 import com.vaadin.flow.component.dependency.JavaScript;
 import com.vaadin.flow.component.dependency.StyleSheet;
 import com.vaadin.flow.component.geolocation.GeolocationAvailability;
@@ -244,6 +245,9 @@ public class UIInternals implements Serializable {
 
     private final ValueSignal<GeolocationAvailability> geolocationAvailabilitySignal = new ValueSignal<>(
             GeolocationAvailability.UNKNOWN);
+
+    private final ValueSignal<ClipboardAvailability> clipboardAvailabilitySignal = new ValueSignal<>(
+            ClipboardAvailability.UNKNOWN);
 
     private ArrayDeque<Component> modalComponentStack;
 
@@ -1462,6 +1466,29 @@ public class UIInternals implements Serializable {
     public void setGeolocationAvailability(
             GeolocationAvailability availability) {
         this.geolocationAvailabilitySignal.set(availability);
+    }
+
+    /**
+     * Returns the reactive signal holding the clipboard availability for this
+     * UI. Starts as {@link ClipboardAvailability#UNKNOWN} before the first
+     * client bootstrap report, then transitions to the value the browser
+     * reports and reflects subsequent updates. Application code reads it via
+     * {@link com.vaadin.flow.component.clipboard.Clipboard#availabilitySignal()}.
+     *
+     * @return the availability signal
+     */
+    public ValueSignal<ClipboardAvailability> getClipboardAvailabilitySignal() {
+        return clipboardAvailabilitySignal;
+    }
+
+    /**
+     * Updates the clipboard availability signal. For framework use only.
+     *
+     * @param availability
+     *            the new availability
+     */
+    public void setClipboardAvailability(ClipboardAvailability availability) {
+        this.clipboardAvailabilitySignal.set(availability);
     }
 
     /**

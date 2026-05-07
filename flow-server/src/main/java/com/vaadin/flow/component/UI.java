@@ -31,6 +31,7 @@ import org.slf4j.LoggerFactory;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.BaseJsonNode;
 
+import com.vaadin.flow.component.clipboard.Clipboard;
 import com.vaadin.flow.component.dependency.JsModule;
 import com.vaadin.flow.component.geolocation.Geolocation;
 import com.vaadin.flow.component.internal.JavaScriptNavigationStateRenderer;
@@ -111,7 +112,6 @@ import com.vaadin.flow.signals.local.ValueSignal;
  * @since 1.0
  */
 @JsModule("@vaadin/common-frontend/ConnectionIndicator.js")
-@JsModule("./clipboard.js")
 public class UI extends Component
         implements PollNotifier, HasComponents, RouterLayout {
 
@@ -138,6 +138,8 @@ public class UI extends Component
     private final Page page;
 
     private final Geolocation geolocation;
+
+    private final Clipboard clipboard;
 
     /*
      * Despite section 6 of RFC 4122, this particular use of UUID *is* adequate
@@ -170,6 +172,7 @@ public class UI extends Component
         pushConfiguration = new PushConfigurationImpl(this);
         page = new Page(this);
         geolocation = new Geolocation(this);
+        clipboard = new Clipboard(this);
     }
 
     /**
@@ -960,6 +963,16 @@ public class UI extends Component
      */
     public Geolocation getGeolocation() {
         return geolocation;
+    }
+
+    /**
+     * Returns the {@link Clipboard} facade for this UI, used to copy values to
+     * the browser clipboard and to listen for paste / copy / cut events.
+     *
+     * @return the Clipboard facade
+     */
+    public Clipboard getClipboard() {
+        return clipboard;
     }
 
     /**

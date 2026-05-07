@@ -4,6 +4,7 @@ import {
   type ConnectionStateChangeListener,
   type ConnectionStateStore
 } from '@vaadin/common-frontend';
+import './Clipboard';
 import './Geolocation';
 import { currentVisibility } from './PageVisibility';
 
@@ -561,6 +562,14 @@ export class Flow {
     const geolocation = ($wnd.Vaadin.Flow as any)?.geolocation;
     if (geolocation) {
       params['v-ga'] = await geolocation.queryAvailability();
+    }
+
+    /* Clipboard availability — guarded because tests may reset
+       window.Vaadin between runs, removing the namespace that
+       Clipboard.ts installs at import time. */
+    const clipboard = ($wnd.Vaadin.Flow as any)?.clipboard;
+    if (clipboard) {
+      params['v-ca'] = clipboard.queryAvailability();
     }
 
     /* Stringify each value (they are parsed on the server side) */
