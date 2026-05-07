@@ -19,8 +19,8 @@ package com.vaadin.flow.component.clipboard;
  * Whether the browser exposes the asynchronous Clipboard API in the current
  * page context.
  * <p>
- * Returned by {@link Clipboard#availabilitySignal()}. Reading the value does
- * <b>not</b> trigger a permission prompt — it only reports whether
+ * Returned by {@link Clipboard#availabilityHintSignal()}. Reading the value
+ * does <b>not</b> trigger a permission prompt — it only reports whether
  * {@code navigator.clipboard} is exposed and the page is served in a context
  * where the API can be used.
  * <p>
