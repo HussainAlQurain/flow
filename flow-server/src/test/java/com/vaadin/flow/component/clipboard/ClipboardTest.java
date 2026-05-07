@@ -145,6 +145,22 @@ public class ClipboardTest {
     }
 
     @Test
+    public void copyOnClickFromSourceWithCallbacks_callsSetupFromSourceWithCallbacksJs() {
+        TestButton button = new TestButton();
+        TestInput source = new TestInput();
+        ui.add(button);
+        ui.add(source);
+
+        Clipboard.copyOnClick(button, source, () -> {
+        }, () -> {
+        });
+
+        Assert.assertTrue("Should call setupCopyOnClickFromSourceWithCallbacks",
+                anyInvocationContains(
+                        "clipboard.setupCopyOnClickFromSourceWithCallbacks"));
+    }
+
+    @Test
     public void copyImageOnClick_callsSetupImageJs() {
         TestButton button = new TestButton();
         TestImage image = new TestImage();
@@ -155,6 +171,22 @@ public class ClipboardTest {
 
         Assert.assertTrue("Should call setupCopyImageOnClick",
                 anyInvocationContains("clipboard.setupCopyImageOnClick"));
+    }
+
+    @Test
+    public void copyImageOnClickWithCallbacks_callsSetupImageWithCallbacksJs() {
+        TestButton button = new TestButton();
+        TestImage image = new TestImage();
+        ui.add(button);
+        ui.add(image);
+
+        Clipboard.copyImageOnClick(button, image, () -> {
+        }, () -> {
+        });
+
+        Assert.assertTrue("Should call setupCopyImageOnClickWithCallbacks",
+                anyInvocationContains(
+                        "clipboard.setupCopyImageOnClickWithCallbacks"));
     }
 
     @Test

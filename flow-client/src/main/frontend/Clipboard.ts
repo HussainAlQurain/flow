@@ -214,6 +214,25 @@ $wnd.Vaadin.Flow.clipboard = {
     element.addEventListener('click', state.clickHandler);
   },
 
+  setupCopyOnClickFromSourceWithCallbacks(
+    element: HTMLElement,
+    source: HTMLElement,
+    onSuccess: () => void,
+    onError: () => void
+  ): void {
+    removeClickHandler(element);
+    const state = stateOf(element);
+    state.source = source;
+    state.clickHandler = () => {
+      const text = readSourceText(state.source);
+      navigator.clipboard.writeText(text).then(
+        () => onSuccess(),
+        () => onError()
+      );
+    };
+    element.addEventListener('click', state.clickHandler);
+  },
+
   setupCopyImageOnClick(element: HTMLElement, image: HTMLElement): void {
     removeClickHandler(element);
     const state = stateOf(element);
@@ -229,6 +248,33 @@ $wnd.Vaadin.Flow.clipboard = {
         await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
       } catch (err) {
         console.debug('clipboard.copyImage failed', err);
+      }
+    };
+    element.addEventListener('click', state.clickHandler);
+  },
+
+  setupCopyImageOnClickWithCallbacks(
+    element: HTMLElement,
+    image: HTMLElement,
+    onSuccess: () => void,
+    onError: () => void
+  ): void {
+    removeClickHandler(element);
+    const state = stateOf(element);
+    state.image = image;
+    state.clickHandler = async () => {
+      const src = (state.image as HTMLImageElement | undefined)?.src;
+      if (!src) {
+        onError();
+        return;
+      }
+      try {
+        const response = await fetch(src);
+        const blob = await response.blob();
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+        onSuccess();
+      } catch (_err) {
+        onError();
       }
     };
     element.addEventListener('click', state.clickHandler);

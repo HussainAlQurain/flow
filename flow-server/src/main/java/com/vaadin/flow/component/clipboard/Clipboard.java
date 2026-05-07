@@ -239,6 +239,65 @@ public final class Clipboard implements Serializable {
     }
 
     /**
+     * Like {@link #copyOnClick(Component, Component)} but with server-side
+     * callbacks invoked when the browser reports success or failure of the
+     * clipboard write. The source's value is still read live on each click —
+     * only the success / error notification is added.
+     *
+     * @param trigger
+     *            the component whose clicks trigger the copy, not {@code null}
+     * @param source
+     *            the component whose value to copy, not {@code null}
+     * @param onSuccess
+     *            invoked on the UI thread when the write succeeds, or
+     *            {@code null} for no-op
+     * @param onError
+     *            invoked on the UI thread when the write fails, or {@code null}
+     *            for no-op
+     * @return a handle for removing the handler
+     * @throws NullPointerException
+     *             if {@code trigger} or {@code source} is {@code null}
+     */
+    public static ClipboardCopy copyOnClick(Component trigger, Component source,
+            @Nullable Command onSuccess, @Nullable Command onError) {
+        Objects.requireNonNull(trigger, "trigger must not be null");
+        Objects.requireNonNull(source, "source must not be null");
+        Element element = trigger.getElement();
+        ReturnChannelRegistration successChannel = registerCallback(element,
+                onSuccess);
+        ReturnChannelRegistration errorChannel = registerCallback(element,
+                onError);
+        element.executeJs(
+                "window.Vaadin.Flow.clipboard.setupCopyOnClickFromSourceWithCallbacks(this, $0, $1, $2)",
+                source.getElement(), successChannel, errorChannel)
+                .then(ignored -> {
+                }, err -> LOGGER.debug(
+                        "Client-side clipboard.setupCopyOnClickFromSourceWithCallbacks failed: {}",
+                        err));
+        Registration cleanup = Registration.once(() -> {
+            successChannel.remove();
+            errorChannel.remove();
+            element.executeJs(
+                    "window.Vaadin.Flow.clipboard.cleanupCopyOnClick(this)")
+                    .then(ignored -> {
+                    }, err -> LOGGER.debug(
+                            "Client-side clipboard.cleanupCopyOnClick failed: {}",
+                            err));
+        });
+        return new ClipboardCopy(element, cleanup);
+    }
+
+    private static ReturnChannelRegistration registerCallback(Element element,
+            @Nullable Command callback) {
+        return element.getNode().getFeature(ReturnChannelMap.class)
+                .registerChannel(args -> {
+                    if (callback != null) {
+                        callback.execute();
+                    }
+                });
+    }
+
+    /**
      * Installs a click handler on {@code trigger} that copies the image
      * referenced by {@code imageSource} to the clipboard. The image's
      * {@code src} attribute is fetched on the client side and written to the
@@ -278,6 +337,57 @@ public final class Clipboard implements Serializable {
                 }, err -> LOGGER.debug(
                         "Client-side clipboard.cleanupCopyOnClick failed: {}",
                         err)));
+        return new ClipboardCopy(element, cleanup);
+    }
+
+    /**
+     * Like {@link #copyImageOnClick(Component, Component)} but with server-side
+     * callbacks invoked when the browser reports success or failure of the
+     * clipboard write. The error callback fires for any step in the pipeline
+     * (image fetch, blob conversion, clipboard write) — the failure is not
+     * distinguished by stage.
+     *
+     * @param trigger
+     *            the component whose clicks trigger the copy, not {@code null}
+     * @param imageSource
+     *            the component carrying the image {@code src}, not {@code null}
+     * @param onSuccess
+     *            invoked on the UI thread when the write succeeds, or
+     *            {@code null} for no-op
+     * @param onError
+     *            invoked on the UI thread when the write fails, or {@code null}
+     *            for no-op
+     * @return a handle for removing the handler
+     * @throws NullPointerException
+     *             if {@code trigger} or {@code imageSource} is {@code null}
+     */
+    public static ClipboardCopy copyImageOnClick(Component trigger,
+            Component imageSource, @Nullable Command onSuccess,
+            @Nullable Command onError) {
+        Objects.requireNonNull(trigger, "trigger must not be null");
+        Objects.requireNonNull(imageSource, "imageSource must not be null");
+        Element element = trigger.getElement();
+        ReturnChannelRegistration successChannel = registerCallback(element,
+                onSuccess);
+        ReturnChannelRegistration errorChannel = registerCallback(element,
+                onError);
+        element.executeJs(
+                "window.Vaadin.Flow.clipboard.setupCopyImageOnClickWithCallbacks(this, $0, $1, $2)",
+                imageSource.getElement(), successChannel, errorChannel)
+                .then(ignored -> {
+                }, err -> LOGGER.debug(
+                        "Client-side clipboard.setupCopyImageOnClickWithCallbacks failed: {}",
+                        err));
+        Registration cleanup = Registration.once(() -> {
+            successChannel.remove();
+            errorChannel.remove();
+            element.executeJs(
+                    "window.Vaadin.Flow.clipboard.cleanupCopyOnClick(this)")
+                    .then(ignored -> {
+                    }, err -> LOGGER.debug(
+                            "Client-side clipboard.cleanupCopyOnClick failed: {}",
+                            err));
+        });
         return new ClipboardCopy(element, cleanup);
     }
 
