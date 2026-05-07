@@ -47,36 +47,39 @@ public class ClipboardTest {
     }
 
     private MockUI ui;
-    private Clipboard clipboard;
 
     @Before
     public void setUp() {
         ui = new MockUI();
-        clipboard = ui.getClipboard();
-    }
-
-    @Test(expected = IllegalStateException.class)
-    public void constructor_secondInstance_throws() {
-        new Clipboard(ui);
     }
 
     @Test
-    public void availabilitySignal_initial_isUnknown() {
+    public void availabilityHintSignal_initial_isUnknown() {
         Assert.assertEquals(ClipboardAvailability.UNKNOWN,
-                clipboard.availabilitySignal().peek());
+                Clipboard.availabilityHintSignal().peek());
     }
 
     @Test
-    public void availabilitySignal_reflectsInternalsUpdates() {
+    public void availabilityHintSignal_reflectsInternalsUpdates() {
         ui.getInternals()
                 .setClipboardAvailability(ClipboardAvailability.AVAILABLE);
         Assert.assertEquals(ClipboardAvailability.AVAILABLE,
-                clipboard.availabilitySignal().peek());
+                Clipboard.availabilityHintSignal().peek());
 
         ui.getInternals()
                 .setClipboardAvailability(ClipboardAvailability.UNSUPPORTED);
         Assert.assertEquals(ClipboardAvailability.UNSUPPORTED,
-                clipboard.availabilitySignal().peek());
+                Clipboard.availabilityHintSignal().peek());
+    }
+
+    @Test
+    public void availabilityHintSignal_explicitUi_returnsSameSignal() {
+        Assert.assertEquals(ClipboardAvailability.UNKNOWN,
+                Clipboard.availabilityHintSignal(ui).peek());
+        ui.getInternals()
+                .setClipboardAvailability(ClipboardAvailability.AVAILABLE);
+        Assert.assertEquals(ClipboardAvailability.AVAILABLE,
+                Clipboard.availabilityHintSignal(ui).peek());
     }
 
     @Test
@@ -84,7 +87,7 @@ public class ClipboardTest {
         TestButton button = new TestButton();
         ui.add(button);
 
-        ClipboardCopy handle = clipboard.copyOnClick(button, "hello");
+        ClipboardCopy handle = Clipboard.copyOnClick(button, "hello");
 
         Assert.assertNotNull(handle);
         Assert.assertEquals("hello", button.getElement()
@@ -97,7 +100,7 @@ public class ClipboardTest {
     public void copyOnClick_setValue_updatesProperty() {
         TestButton button = new TestButton();
         ui.add(button);
-        ClipboardCopy handle = clipboard.copyOnClick(button, "initial");
+        ClipboardCopy handle = Clipboard.copyOnClick(button, "initial");
         handle.setValue("updated");
         Assert.assertEquals("updated", button.getElement()
                 .getProperty(ClipboardCopy.CLIPBOARD_TEXT_PROPERTY));
@@ -107,7 +110,7 @@ public class ClipboardTest {
     public void copyOnClick_remove_callsCleanupJs() {
         TestButton button = new TestButton();
         ui.add(button);
-        ClipboardCopy handle = clipboard.copyOnClick(button, "text");
+        ClipboardCopy handle = Clipboard.copyOnClick(button, "text");
         ui.dumpPendingJsInvocations();
 
         handle.remove();
@@ -120,7 +123,7 @@ public class ClipboardTest {
     public void copyOnClickWithCallbacks_callsSetupWithCallbacksJs() {
         TestButton button = new TestButton();
         ui.add(button);
-        clipboard.copyOnClick(button, "text", () -> {
+        Clipboard.copyOnClick(button, "text", () -> {
         }, () -> {
         });
         Assert.assertTrue("Should call setupCopyOnClickWithCallbacks",
@@ -135,7 +138,7 @@ public class ClipboardTest {
         ui.add(button);
         ui.add(source);
 
-        clipboard.copyOnClick(button, source);
+        Clipboard.copyOnClick(button, source);
 
         Assert.assertTrue("Should call setupCopyOnClickFromSource",
                 anyInvocationContains("clipboard.setupCopyOnClickFromSource"));
@@ -148,7 +151,7 @@ public class ClipboardTest {
         ui.add(button);
         ui.add(image);
 
-        clipboard.copyImageOnClick(button, image);
+        Clipboard.copyImageOnClick(button, image);
 
         Assert.assertTrue("Should call setupCopyImageOnClick",
                 anyInvocationContains("clipboard.setupCopyImageOnClick"));
@@ -158,7 +161,7 @@ public class ClipboardTest {
     public void addCopyListener_returnsNonNullRegistration() {
         TestDiv div = new TestDiv();
         ui.add(div);
-        Registration reg = clipboard.addCopyListener(div, e -> {
+        Registration reg = Clipboard.addCopyListener(div, e -> {
         });
         Assert.assertNotNull(reg);
     }
@@ -167,7 +170,7 @@ public class ClipboardTest {
     public void addCutListener_returnsNonNullRegistration() {
         TestDiv div = new TestDiv();
         ui.add(div);
-        Registration reg = clipboard.addCutListener(div, e -> {
+        Registration reg = Clipboard.addCutListener(div, e -> {
         });
         Assert.assertNotNull(reg);
     }

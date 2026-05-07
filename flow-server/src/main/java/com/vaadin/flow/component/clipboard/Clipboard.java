@@ -39,10 +39,7 @@ import com.vaadin.flow.shared.Registration;
 import com.vaadin.flow.signals.Signal;
 
 /**
- * Facade for the browser's asynchronous Clipboard API. Obtain via
- * {@link UI#getClipboard()}.
- * <p>
- * <b>Two categories of operations:</b>
+ * Browser clipboard API for Flow applications. Two categories of operations:
  * <ul>
  * <li><b>Click-to-copy</b> — {@link #copyOnClick(Component, String)} and its
  * overloads install a click handler that performs the clipboard write directly
@@ -53,28 +50,23 @@ import com.vaadin.flow.signals.Signal;
  * events from a target component to the server. Pasted files are uploaded via
  * the standard Flow upload path.</li>
  * </ul>
- * <b>Availability check:</b>
- * <ul>
- * <li>{@link #availabilitySignal()} — reactive signal of whether the Clipboard
- * API is exposed and usable in the current page context. Subscribe with
- * {@code Signal.effect(owner, ...)} to react to changes, or call
- * {@code availabilitySignal().peek()} for a snapshot.</li>
- * </ul>
+ * Use {@link #availabilityHintSignal()} to detect whether the API is usable in
+ * the current page context — typically to hide clipboard controls on pages
+ * served over plain HTTP.
  *
  * <p>
  * <b>Click-to-copy example:</b>
  *
  * <pre>
  * Button copy = new Button("Copy link");
- * UI.getCurrent().getClipboard().copyOnClick(copy,
- *         "https://example.com/share/abc123");
+ * Clipboard.copyOnClick(copy, "https://example.com/share/abc123");
  * </pre>
  *
  * <p>
  * <b>Paste-listener example:</b>
  *
  * <pre>
- * UI.getCurrent().getClipboard().addPasteListener(textArea, event -&gt; {
+ * Clipboard.addPasteListener(textArea, event -&gt; {
  *     if (event.hasHtml()) {
  *         editor.setHtmlContent(sanitize(event.getHtml()));
  *     } else if (event.hasText()) {
@@ -90,91 +82,20 @@ import com.vaadin.flow.signals.Signal;
  * <b>Availability example:</b>
  *
  * <pre>
- * Clipboard clipboard = UI.getCurrent().getClipboard();
  * Signal.effect(this, () -&gt; {
- *     boolean usable = clipboard.availabilitySignal()
+ *     boolean usable = Clipboard.availabilityHintSignal()
  *             .get() == ClipboardAvailability.AVAILABLE;
  *     copyButton.setVisible(usable);
  * });
  * </pre>
  */
-public class Clipboard implements Serializable {
+public final class Clipboard implements Serializable {
 
     private static final Logger LOGGER = LoggerFactory
             .getLogger(Clipboard.class);
 
-    private final UI ui;
-    private final Signal<ClipboardAvailability> availabilityReadOnly;
-
-    private record AvailabilityDetail(
-            @Nullable String availability) implements Serializable {
-    }
-
-    /**
-     * Creates a new Clipboard facade bound to the given UI.
-     * <p>
-     * Framework-only. Application code obtains the instance via
-     * {@link UI#getClipboard()} and should not instantiate this class directly
-     * — attempting to create a second instance for a UI that already has one
-     * throws.
-     *
-     * @param ui
-     *            the UI this facade belongs to
-     * @throws IllegalStateException
-     *             if the UI already has a Clipboard facade
-     */
-    public Clipboard(UI ui) {
-        if (ui.getClipboard() != null) {
-            throw new IllegalStateException(
-                    "A Clipboard facade has already been created for this "
-                            + "UI. Use UI.getClipboard() to obtain it.");
-        }
-        this.ui = ui;
-        this.availabilityReadOnly = ui.getInternals()
-                .getClipboardAvailabilitySignal().asReadonly();
-        // Listen for runtime availability transitions. The current client
-        // never emits this event (clipboard availability is static for the
-        // page lifetime under the current scope), but the wiring is in place
-        // so future permission-state tracking can hook in without API
-        // changes. Listeners on the UI element are released when the UI is
-        // disposed, so no explicit cleanup is needed.
-        ui.getElement()
-                .addEventListener("vaadin-clipboard-availability-change",
-                        e -> updateAvailability(
-                                e.getEventDetail(AvailabilityDetail.class)
-                                        .availability()))
-                .addEventDetail().allowInert();
-    }
-
-    private void updateAvailability(@Nullable String value) {
-        if (value == null) {
-            return;
-        }
-        try {
-            ui.getInternals().setClipboardAvailability(
-                    ClipboardAvailability.valueOf(value));
-        } catch (IllegalArgumentException ignored) {
-            // unknown enum value — ignore, leave the previous value alone
-        }
-    }
-
-    /**
-     * Returns a read-only signal holding the current Clipboard API
-     * availability.
-     * <p>
-     * Subscribe with {@code Signal.effect(owner, ...)} to react to changes
-     * (e.g. to hide a copy button when the page is loaded over plain HTTP). For
-     * a snapshot read, call {@code availabilitySignal().peek()}.
-     * <p>
-     * The signal starts as {@link ClipboardAvailability#UNKNOWN UNKNOWN},
-     * transitions to the value reported during the initial client bootstrap,
-     * and updates on subsequent {@code vaadin-clipboard-availability-change}
-     * events from the client.
-     *
-     * @return the availability signal
-     */
-    public Signal<ClipboardAvailability> availabilitySignal() {
-        return availabilityReadOnly;
+    private Clipboard() {
+        // utility class
     }
 
     // --- Click-to-copy ------------------------------------------------------
@@ -194,9 +115,11 @@ public class Clipboard implements Serializable {
      * @param text
      *            the text to copy; {@code null} is treated as an empty string
      * @return a handle for updating the value or removing the handler
+     * @throws NullPointerException
+     *             if {@code trigger} is {@code null}
      */
-    public ClipboardCopy copyOnClick(Component trigger, String text) {
-        Objects.requireNonNull(trigger, "Trigger component must not be null");
+    public static ClipboardCopy copyOnClick(Component trigger, String text) {
+        Objects.requireNonNull(trigger, "trigger must not be null");
         Element element = trigger.getElement();
         element.setProperty(ClipboardCopy.CLIPBOARD_TEXT_PROPERTY,
                 text != null ? text : "");
@@ -236,10 +159,12 @@ public class Clipboard implements Serializable {
      *            invoked on the UI thread when the write fails, or {@code null}
      *            for no-op
      * @return a handle for updating the value or removing the handler
+     * @throws NullPointerException
+     *             if {@code trigger} is {@code null}
      */
-    public ClipboardCopy copyOnClick(Component trigger, String text,
+    public static ClipboardCopy copyOnClick(Component trigger, String text,
             @Nullable Command onSuccess, @Nullable Command onError) {
-        Objects.requireNonNull(trigger, "Trigger component must not be null");
+        Objects.requireNonNull(trigger, "trigger must not be null");
         Element element = trigger.getElement();
         element.setProperty(ClipboardCopy.CLIPBOARD_TEXT_PROPERTY,
                 text != null ? text : "");
@@ -289,10 +214,13 @@ public class Clipboard implements Serializable {
      * @param source
      *            the component whose value to copy, not {@code null}
      * @return a handle for removing the handler
+     * @throws NullPointerException
+     *             if {@code trigger} or {@code source} is {@code null}
      */
-    public ClipboardCopy copyOnClick(Component trigger, Component source) {
-        Objects.requireNonNull(trigger, "Trigger component must not be null");
-        Objects.requireNonNull(source, "Source component must not be null");
+    public static ClipboardCopy copyOnClick(Component trigger,
+            Component source) {
+        Objects.requireNonNull(trigger, "trigger must not be null");
+        Objects.requireNonNull(source, "source must not be null");
         Element element = trigger.getElement();
         element.executeJs(
                 "window.Vaadin.Flow.clipboard.setupCopyOnClickFromSource(this, $0)",
@@ -329,12 +257,13 @@ public class Clipboard implements Serializable {
      *            the component carrying the image {@code src} (typically an
      *            {@code <img>}), not {@code null}
      * @return a handle for removing the handler
+     * @throws NullPointerException
+     *             if {@code trigger} or {@code imageSource} is {@code null}
      */
-    public ClipboardCopy copyImageOnClick(Component trigger,
+    public static ClipboardCopy copyImageOnClick(Component trigger,
             Component imageSource) {
-        Objects.requireNonNull(trigger, "Trigger component must not be null");
-        Objects.requireNonNull(imageSource,
-                "Image source component must not be null");
+        Objects.requireNonNull(trigger, "trigger must not be null");
+        Objects.requireNonNull(imageSource, "imageSource must not be null");
         Element element = trigger.getElement();
         element.executeJs(
                 "window.Vaadin.Flow.clipboard.setupCopyImageOnClick(this, $0)",
@@ -370,11 +299,13 @@ public class Clipboard implements Serializable {
      *            invoked on the UI thread when the user pastes into the target,
      *            not {@code null}
      * @return a registration for removing the listener
+     * @throws NullPointerException
+     *             if {@code target} or {@code listener} is {@code null}
      */
-    public Registration addPasteListener(Component target,
+    public static Registration addPasteListener(Component target,
             SerializableConsumer<ClipboardEvent> listener) {
-        Objects.requireNonNull(target, "Target component must not be null");
-        Objects.requireNonNull(listener, "Listener must not be null");
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(listener, "listener must not be null");
         Element element = target.getElement();
         PasteState pasteState = new PasteState(listener);
         element.setAttribute("__clipboard-paste-upload",
@@ -424,8 +355,10 @@ public class Clipboard implements Serializable {
      *            invoked on the UI thread when the user copies from the target,
      *            not {@code null}
      * @return a registration for removing the listener
+     * @throws NullPointerException
+     *             if {@code target} or {@code listener} is {@code null}
      */
-    public Registration addCopyListener(Component target,
+    public static Registration addCopyListener(Component target,
             SerializableConsumer<ClipboardEvent> listener) {
         return addClipboardEventListener(target, ClipboardEvent.COPY, listener);
     }
@@ -440,16 +373,18 @@ public class Clipboard implements Serializable {
      *            invoked on the UI thread when the user cuts from the target,
      *            not {@code null}
      * @return a registration for removing the listener
+     * @throws NullPointerException
+     *             if {@code target} or {@code listener} is {@code null}
      */
-    public Registration addCutListener(Component target,
+    public static Registration addCutListener(Component target,
             SerializableConsumer<ClipboardEvent> listener) {
         return addClipboardEventListener(target, ClipboardEvent.CUT, listener);
     }
 
     private static Registration addClipboardEventListener(Component target,
             String eventType, SerializableConsumer<ClipboardEvent> listener) {
-        Objects.requireNonNull(target, "Target component must not be null");
-        Objects.requireNonNull(listener, "Listener must not be null");
+        Objects.requireNonNull(target, "target must not be null");
+        Objects.requireNonNull(listener, "listener must not be null");
         Element element = target.getElement();
         DomListenerRegistration reg = element.addEventListener(eventType,
                 domEvent -> {
@@ -470,6 +405,47 @@ public class Clipboard implements Serializable {
         reg.addEventData("event.clipboardData.getData('text/plain')");
         reg.addEventData("event.clipboardData.getData('text/html')");
         return reg;
+    }
+
+    // --- Availability ------------------------------------------------------
+
+    /**
+     * Returns a read-only signal hinting at whether the Clipboard API is usable
+     * in the current UI's page context.
+     * <p>
+     * Subscribe with {@code Signal.effect(owner, ...)} to react to the
+     * availability (e.g. to hide a copy button on insecure-context pages). For
+     * a snapshot read, call {@code availabilityHintSignal().peek()}.
+     * <p>
+     * The signal starts as {@link ClipboardAvailability#UNKNOWN UNKNOWN} and
+     * transitions to the value reported during the initial client bootstrap.
+     * The value is best-effort and intended for pre-rendering decisions; for
+     * authoritative results, attempt the operation and inspect the success or
+     * error callback.
+     *
+     * @return the availability hint signal
+     * @throws IllegalStateException
+     *             if there is no current UI
+     */
+    public static Signal<ClipboardAvailability> availabilityHintSignal() {
+        return availabilityHintSignal(UI.getCurrentOrThrow());
+    }
+
+    /**
+     * Returns a read-only signal hinting at whether the Clipboard API is usable
+     * in the given UI's page context. Same semantics as
+     * {@link #availabilityHintSignal()}; use this overload from background
+     * threads or anywhere {@link UI#getCurrent()} is unreliable.
+     *
+     * @param ui
+     *            the UI to read the hint from, never {@code null}
+     * @return the availability hint signal
+     * @throws NullPointerException
+     *             if {@code ui} is {@code null}
+     */
+    public static Signal<ClipboardAvailability> availabilityHintSignal(UI ui) {
+        Objects.requireNonNull(ui, "ui must not be null");
+        return ui.getInternals().getClipboardAvailabilitySignal().asReadonly();
     }
 
     /**
