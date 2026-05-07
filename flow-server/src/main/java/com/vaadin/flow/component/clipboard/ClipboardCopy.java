@@ -26,8 +26,8 @@ import com.vaadin.flow.shared.Registration;
  * {@link Clipboard#copyOnClick(Component, String)} (and overloads).
  * <p>
  * Use {@link #setValue(String)} to push a new text value to the client without
- * re-installing the handler. Call {@link #remove()} to detach the click
- * handler when the trigger should no longer copy.
+ * re-installing the handler. Call {@link #remove()} to detach the click handler
+ * when the trigger should no longer copy.
  */
 public final class ClipboardCopy implements Registration, Serializable {
 
@@ -42,14 +42,14 @@ public final class ClipboardCopy implements Registration, Serializable {
     }
 
     /**
-     * Updates the text that will be copied when the trigger element is
-     * clicked. The new value is synchronized to the client without a server
-     * round-trip on click.
+     * Updates the text that will be copied when the trigger element is clicked.
+     * The new value is synchronized to the client without a server round-trip
+     * on click.
      * <p>
      * Only meaningful for handles returned by the {@code copyOnClick} string
      * overloads. For {@code copyOnClick(trigger, sourceComponent)} and
-     * {@code copyImageOnClick}, the value is read live from the source on
-     * each click and this setter has no effect.
+     * {@code copyImageOnClick}, the value is read live from the source on each
+     * click and this setter has no effect.
      *
      * @param text
      *            the new text to copy; {@code null} is treated as an empty
