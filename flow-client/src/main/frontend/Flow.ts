@@ -4,6 +4,8 @@ import {
   type ConnectionStateChangeListener,
   type ConnectionStateStore
 } from '@vaadin/common-frontend';
+import './Geolocation';
+import { currentVisibility } from './PageVisibility';
 
 export interface FlowConfig {
   imports?: () => Promise<any>;
@@ -177,11 +179,9 @@ export class Flow {
       'click',
       (_e) => {
         if (_e.target) {
-          // @ts-ignore
-          if (_e.target.hasAttribute('router-link')) {
+          if (_e.composedPath().some((node) => node instanceof HTMLElement && node.hasAttribute('router-link'))) {
             this.navigation = 'link';
-            // @ts-ignore
-          } else if (_e.composedPath().some((node) => node.nodeName === 'A')) {
+          } else if (_e.composedPath().some((node) => (node as Element).nodeName === 'A')) {
             this.navigation = 'client';
           }
         }
@@ -246,7 +246,7 @@ export class Flow {
     });
   }
 
-  // Send the remote call to `JavaScriptBootstrapUI` to render the flow
+  // Send the remote call to `UI` to render the flow
   // route specified by the context
   private async flowNavigate(ctx: NavigationParameters, cmd?: PreventAndRedirectCommands): Promise<HTMLElement> {
     if (this.response) {
@@ -422,20 +422,20 @@ export class Flow {
       return Promise.resolve(initial);
     }
 
+    const browserDetails = await this.collectBrowserDetails();
+
     // send a request to the `JavaScriptBootstrapHandler`
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const httpRequest = xhr as any;
 
-      // Collect browser details to send with init request as JSON
-      const browserDetails = this.collectBrowserDetails();
       const browserDetailsParam = browserDetails
         ? `&v-browserDetails=${encodeURIComponent(JSON.stringify(browserDetails))}`
         : '';
 
-      const requestPath = `?v-r=init&location=${this.getFlowRoutePath(location)}&query=${encodeURIComponent(
-        this.getFlowRouteQuery(location)
-      )}${browserDetailsParam}`;
+      const requestPath = `?v-r=init&location=${encodeURIComponent(
+        this.getFlowRoutePath(location)
+      )}&query=${encodeURIComponent(this.getFlowRouteQuery(location))}${browserDetailsParam}`;
 
       httpRequest.open('GET', requestPath);
 
@@ -461,7 +461,7 @@ export class Flow {
   }
 
   // Collects browser details parameters
-  private collectBrowserDetails(): Record<string, string> {
+  private async collectBrowserDetails(): Promise<Record<string, string>> {
     const params: Record<string, any> = {};
 
     /* Screen height and width */
@@ -542,6 +542,9 @@ export class Flow {
     const colorScheme = getComputedStyle(document.documentElement).colorScheme.trim();
     // "normal" is the default value and means no color scheme is set
     params['v-cs'] = colorScheme && colorScheme !== 'normal' ? colorScheme : '';
+    /* Page visibility — initial state of document.hidden / document.hasFocus() */
+    params['v-pv'] = currentVisibility();
+
     /* Theme name - detect which theme is in use */
     const computedStyle = getComputedStyle(document.documentElement);
     let themeName = '';
@@ -551,6 +554,14 @@ export class Flow {
       themeName = 'aura';
     }
     params['v-tn'] = themeName;
+
+    /* Geolocation availability — guarded because tests may reset
+       window.Vaadin between runs, removing the namespace that
+       Geolocation.ts installs at import time. */
+    const geolocation = ($wnd.Vaadin.Flow as any)?.geolocation;
+    if (geolocation) {
+      params['v-ga'] = await geolocation.queryAvailability();
+    }
 
     /* Stringify each value (they are parsed on the server side) */
     const stringParams: Record<string, string> = {};

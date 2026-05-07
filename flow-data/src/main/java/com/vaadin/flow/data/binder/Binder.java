@@ -63,6 +63,7 @@ import com.vaadin.flow.function.SerializableSupplier;
 import com.vaadin.flow.function.ValueProvider;
 import com.vaadin.flow.internal.ReflectTools;
 import com.vaadin.flow.shared.Registration;
+import com.vaadin.flow.signals.DeniedSignalUsageException;
 import com.vaadin.flow.signals.Signal;
 import com.vaadin.flow.signals.impl.UsageTracker;
 import com.vaadin.flow.signals.local.ValueSignal;
@@ -371,8 +372,8 @@ public class Binder<BEAN> implements Serializable {
                 SerializablePredicate<Binding<BEAN, TARGET>> isAppliedPredicate);
 
         /**
-         * Returns the current converted and validated value of this binding's
-         * field.
+         * Returns a signal holding the current converted and validated value of
+         * this binding's field.
          * <p>
          * This method is primarily designed for implementing cross-field
          * validation, where one field's validator needs to access the value of
@@ -383,9 +384,9 @@ public class Binder<BEAN> implements Serializable {
          * The Binder automatically runs validators inside a
          * {@link Signal#effect(Component, com.vaadin.flow.signals.function.EffectAction)}
          * context. This makes validators reactive to signal changes - when you
-         * call {@code value()} on another binding from within a validator, the
-         * validator will automatically re-run whenever that other binding's
-         * value changes.
+         * call {@code valueSignal()} on another binding from within a
+         * validator, the validator will automatically re-run whenever that
+         * other binding's value changes.
          * <p>
          * For cross-field validation to work automatically, the fields must be
          * attached to the UI component tree. Detached fields will not trigger
@@ -393,7 +394,7 @@ public class Binder<BEAN> implements Serializable {
          * {@link Binder#validate()} will still work.
          * <p>
          * <b>Example - Cross-field validation:</b>
-         * 
+         *
          * <pre>
          * {@code
          * Binder<UserRegistration> binder = new Binder<>(
@@ -405,10 +406,9 @@ public class Binder<BEAN> implements Serializable {
          * Binding<UserRegistration, String> passwordBinding = binder
          *         .forField(passwordField).bind("password");
          *
-         * binder.forField(confirmField)
-         *         .withValidator(text -> text.equals(passwordBinding.value()),
-         *                 "Both fields must match")
-         *         .bind("confirmPassword");
+         * binder.forField(confirmField).withValidator(
+         *         text -> text.equals(passwordBinding.valueSignal().get()),
+         *         "Both fields must match").bind("confirmPassword");
          *
          * add(passwordField, confirmField);
          *
@@ -429,8 +429,8 @@ public class Binder<BEAN> implements Serializable {
          * }
          * </pre>
          *
-         * @return the current converted and validated value of this binding's
-         *         field
+         * @return a signal holding the current converted and validated value of
+         *         this binding's field
          *
          * @see BindingBuilder#withValidator(Validator)
          * @see com.vaadin.flow.component.HasValue#bindValue
@@ -439,9 +439,9 @@ public class Binder<BEAN> implements Serializable {
          *
          * @since 25.1
          */
-        default TARGET value() {
+        default ValueSignal<TARGET> valueSignal() {
             throw new UnsupportedOperationException(
-                    "value() is not supported by "
+                    "valueSignal() is not supported by "
                             + getClass().getSimpleName());
         }
     }
@@ -1252,6 +1252,17 @@ public class Binder<BEAN> implements Serializable {
                     });
         }
 
+        @SuppressWarnings("unchecked")
+        private Converter<TARGET, Object> createConverterForPrimitive(
+                Class<?> boxedType) {
+            return Converter.from(value -> value == null ? Result.error(
+                    "Null value cannot be assigned to a primitive bean property. "
+                            + "Use asRequired() before any converter to prevent null values.")
+                    : Result.of(() -> boxedType.cast(value), exception -> {
+                        throw new RuntimeException(exception);
+                    }), propertyValue -> (TARGET) propertyValue);
+        }
+
         @SuppressWarnings({ "unchecked", "rawtypes" })
         private Binding<BEAN, TARGET> bind(String propertyName,
                 boolean readOnly) {
@@ -1273,8 +1284,11 @@ public class Binder<BEAN> implements Serializable {
                         propertyName + " does not have an accessible setter");
             }
 
-            BindingBuilder<BEAN, ?> finalBinding = withConverter(
-                    createConverter(definition.getType()), false);
+            boolean isPrimitive = definition instanceof AbstractBeanPropertyDefinition<?, ?> abpd
+                    && abpd.getDescriptor().getPropertyType().isPrimitive();
+            BindingBuilder<BEAN, ?> finalBinding = withConverter(isPrimitive
+                    ? createConverterForPrimitive(definition.getType())
+                    : createConverter(definition.getType()), false);
 
             finalBinding = getBinder().configureBinding(finalBinding,
                     definition);
@@ -1512,7 +1526,7 @@ public class Binder<BEAN> implements Serializable {
 
         private transient Registration signalRegistration;
 
-        private transient ValueSignal<Boolean> internalValidationTriggerSignal;
+        private transient ValueSignal<TARGET> bindingValueSignal;
 
         public BindingImpl(BindingBuilderImpl<BEAN, FIELDVALUE, TARGET> builder,
                 ValueProvider<BEAN, TARGET> getter,
@@ -1611,8 +1625,9 @@ public class Binder<BEAN> implements Serializable {
             if (signalRegistration != null) {
                 signalRegistration.remove();
                 signalRegistration = null;
-                internalValidationTriggerSignal = null;
             }
+
+            bindingValueSignal = null;
 
             field = null;
         }
@@ -1726,16 +1741,35 @@ public class Binder<BEAN> implements Serializable {
         private void initInternalSignalEffectForValidators() {
             if (signalRegistration == null
                     && getField() instanceof Component component) {
-                signalRegistration = Signal.effect(component, () -> {
-                    // Run chain with real tracking to discover signal deps
-                    Result<TARGET> result = executeConversionChain();
-                    if (!valueInit) {
-                        BindingValidationStatus<TARGET> status = toValidationStatus(
-                                result);
-                        fireValidationEvents(status);
-                    }
-                });
+                if (component.isAttached()) {
+                    initInternalSignalEffectForValidators(component);
+                } else {
+                    component.addAttachListener(event -> {
+                        if (event.isInitialAttach()) {
+                            event.unregisterListener();
+                        }
+                        initInternalSignalEffectForValidators(
+                                event.getSource());
+                    });
+                }
             }
+        }
+
+        private void initInternalSignalEffectForValidators(
+                Component component) {
+            // Constant signal that is only read and never modified.
+            // Satisfies the signal usage requirement for bindings
+            // without signal-using validators in the chain.
+            var usageGuard = new ValueSignal<Void>(null);
+            signalRegistration = Signal.effect(component, ctx -> {
+                usageGuard.get();
+                Result<TARGET> result = executeConversionChain();
+                if (!ctx.isInitialRun()) {
+                    BindingValidationStatus<TARGET> status = toValidationStatus(
+                            result);
+                    fireValidationEvents(status);
+                }
+            });
         }
 
         /**
@@ -1759,11 +1793,12 @@ public class Binder<BEAN> implements Serializable {
                 removeFromChangedBindingsIfReverted(
                         getBinder()::removeFromChangedBindings);
                 getBinder().fireEvent(event);
-                if (internalValidationTriggerSignal != null) {
-                    // Trigger re-validation signal to notify validators using
-                    // value()
-                    internalValidationTriggerSignal
-                            .set(!internalValidationTriggerSignal.peek());
+                if (bindingValueSignal != null) {
+                    // Update the value signal with the new field value
+                    // This automatically triggers re-validation of validators
+                    // that depend on this binding's value
+                    HasValue<?, TARGET> field = (HasValue<?, TARGET>) getField();
+                    bindingValueSignal.set(field.getValue());
                 }
             }
         }
@@ -1822,6 +1857,11 @@ public class Binder<BEAN> implements Serializable {
                 try {
                     field.setValue(convertedValue);
                     initialValue = modelValue;
+                    if (bindingValueSignal != null) {
+                        // Update the value signal when field value is set from
+                        // bean
+                        bindingValueSignal.set(modelValue);
+                    }
                 } catch (RuntimeException e) {
                     /*
                      * Add an additional hint to the exception for the typical
@@ -1985,9 +2025,13 @@ public class Binder<BEAN> implements Serializable {
         }
 
         public SerializablePredicate<Binding<BEAN, TARGET>> getIsAppliedPredicate() {
-            return isAppliedPredicate == null
-                    ? Binding.super.getIsAppliedPredicate()
-                    : isAppliedPredicate;
+            if (isAppliedPredicate != null) {
+                return isAppliedPredicate;
+            }
+            if (getBinder().isApplyBindingsToHiddenFields()) {
+                return binding -> true;
+            }
+            return Binding.super.getIsAppliedPredicate();
         }
 
         @Override
@@ -1997,21 +2041,12 @@ public class Binder<BEAN> implements Serializable {
         }
 
         @Override
-        public TARGET value() {
-            HasValue<?, TARGET> field = (HasValue<?, TARGET>) getField();
-            trackUsageOfInternalValidationSignal();
-            return field.getValue();
-        }
-
-        private void trackUsageOfInternalValidationSignal() {
-            if (!UsageTracker.isActive()) {
-                return;
+        public ValueSignal<TARGET> valueSignal() {
+            if (bindingValueSignal == null) {
+                HasValue<?, TARGET> field = (HasValue<?, TARGET>) getField();
+                bindingValueSignal = new ValueSignal<>(field.getValue());
             }
-            if (internalValidationTriggerSignal == null) {
-                internalValidationTriggerSignal = new ValueSignal<>(false);
-            }
-            // registers tracking
-            internalValidationTriggerSignal.get();
+            return bindingValueSignal;
         }
 
     }
@@ -2139,16 +2174,9 @@ public class Binder<BEAN> implements Serializable {
 
     private boolean changeDetectionEnabled = false;
 
-    private ValueSignal<BinderValidationStatus<BEAN>> binderValidationStatusSignal;
+    private boolean applyBindingsToHiddenFields = false;
 
-    /**
-     * Error thrown when a signal is used incorrectly.
-     */
-    public static class InvalidSignalUsageError extends Error {
-        public InvalidSignalUsageError(String message) {
-            super(message);
-        }
-    }
+    private ValueSignal<BinderValidationStatus<BEAN>> binderValidationStatusSignal;
 
     /**
      * Creates a binder using a custom {@link PropertySet} implementation for
@@ -3147,7 +3175,7 @@ public class Binder<BEAN> implements Serializable {
      * @param validator
      *            the validator to add, not null
      * @return this binder, for chaining
-     * @throws InvalidSignalUsageError
+     * @throws DeniedSignalUsageException
      *             if a {@link Signal} is used incorrectly inside the validator
      */
     public Binder<BEAN> withValidator(Validator<? super BEAN> validator) {
@@ -3160,7 +3188,7 @@ public class Binder<BEAN> implements Serializable {
                 // attempt to use signals reactively without an active effect.
                 return UsageTracker.track(() -> validator.apply(value, context),
                         usage -> {
-                            throw new InvalidSignalUsageError(
+                            throw new DeniedSignalUsageException(
                                     "Detected Signal.get() call inside a bean level validator. "
                                             + "This is not supported since bean level validators "
                                             + "are not run inside a reactive effect. "
@@ -3190,7 +3218,7 @@ public class Binder<BEAN> implements Serializable {
      * @param message
      *            the error message to report in case validation failure
      * @return this binder, for chaining
-     * @throws InvalidSignalUsageError
+     * @throws DeniedSignalUsageException
      *             if a {@link Signal} is used incorrectly inside the validator
      */
     public Binder<BEAN> withValidator(SerializablePredicate<BEAN> predicate,
@@ -3217,7 +3245,7 @@ public class Binder<BEAN> implements Serializable {
      * @param errorMessageProvider
      *            the provider to generate error messages, not null
      * @return this binder, for chaining
-     * @throws InvalidSignalUsageError
+     * @throws DeniedSignalUsageException
      *             if a {@link Signal} is used incorrectly inside the validator
      */
     public Binder<BEAN> withValidator(SerializablePredicate<BEAN> predicate,
@@ -4317,6 +4345,40 @@ public class Binder<BEAN> implements Serializable {
     }
 
     /**
+     * Sets whether all bindings of this Binder should be applied to fields that
+     * are not currently visible. By default, bindings whose field is a
+     * {@link Component} with {@link Component#isVisible()} returning
+     * {@literal false} are skipped during validation and when writing values to
+     * the bean. Enabling this setting restores the pre-Vaadin 25 behavior where
+     * hidden fields are validated and written just like visible ones.
+     * <p>
+     * This is a Binder-level fallback: any binding that has its own predicate
+     * set via {@link Binding#setIsAppliedPredicate(SerializablePredicate)}
+     * continues to use that predicate and is not affected by this flag.
+     * <p>
+     * Defaults to {@literal false}.
+     *
+     * @param applyBindingsToHiddenFields
+     *            {@literal true} to make all bindings apply to hidden fields,
+     *            {@literal false} to skip hidden fields (the default)
+     */
+    public void setApplyBindingsToHiddenFields(
+            boolean applyBindingsToHiddenFields) {
+        this.applyBindingsToHiddenFields = applyBindingsToHiddenFields;
+    }
+
+    /**
+     * Returns whether all bindings of this Binder apply to fields that are not
+     * currently visible.
+     *
+     * @return {@literal true} if bindings are applied to hidden fields,
+     *         {@literal false} if hidden fields are skipped (the default)
+     */
+    public boolean isApplyBindingsToHiddenFields() {
+        return applyBindingsToHiddenFields;
+    }
+
+    /**
      * Control whether bound fields implementing {@link HasValidator} subscribe
      * for field's {@code ValidationStatusChangeEvent}s and will
      * {@code validate} upon receiving them.
@@ -4449,7 +4511,7 @@ public class Binder<BEAN> implements Serializable {
      *
      * @return the binder validation status signal
      */
-    public Signal<BinderValidationStatus<BEAN>> getValidationStatus() {
+    public Signal<BinderValidationStatus<BEAN>> validationStatusSignal() {
         if (binderValidationStatusSignal == null) {
             binderValidationStatusSignal = new ValueSignal<>(validate(false));
         }

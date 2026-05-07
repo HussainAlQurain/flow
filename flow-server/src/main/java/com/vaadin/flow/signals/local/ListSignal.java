@@ -16,13 +16,18 @@
 package com.vaadin.flow.signals.local;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.jspecify.annotations.NonNull;
+import org.jspecify.annotations.Nullable;
 
+import com.vaadin.flow.function.SerializableBiPredicate;
+import com.vaadin.flow.signals.Signal;
 import com.vaadin.flow.signals.impl.Transaction;
 
 /**
@@ -41,14 +46,40 @@ import com.vaadin.flow.signals.impl.Transaction;
  * @param <T>
  *            the element type
  */
-public class ListSignal<T>
+public class ListSignal<T extends @Nullable Object>
         extends AbstractLocalSignal<@NonNull List<ValueSignal<T>>> {
+
+    private final SerializableBiPredicate<T, T> equalityChecker;
 
     /**
      * Creates a new empty list signal.
      */
     public ListSignal() {
+        this(Objects::equals);
+    }
+
+    /**
+     * Creates a new empty list signal with a custom equality checker.
+     * <p>
+     * The equality checker is used to determine if a new value is equal to the
+     * current value of an entry signal when that entry's value is updated via
+     * {@link ValueSignal#set(Object)}. It does <em>not</em> apply when
+     * inserting new items into the list (e.g., via
+     * {@link #insertLast(Object)}). If the equality checker returns
+     * {@code true}, the value update is skipped, and no change notification is
+     * triggered, i.e., no dependent effect function is triggered.
+     * <p>
+     * The equality checker is applied to all {@link ValueSignal} instances
+     * created for entries in this list.
+     *
+     * @param equalityChecker
+     *            the predicate used to compare entry values for equality, not
+     *            <code>null</code>
+     */
+    public ListSignal(SerializableBiPredicate<T, T> equalityChecker) {
         super(List.of());
+        this.equalityChecker = Objects.requireNonNull(equalityChecker,
+                "Equality checker must not be null");
     }
 
     @Override
@@ -59,6 +90,26 @@ public class ListSignal<T>
     @Override
     public List<ValueSignal<T>> peek() {
         return Objects.requireNonNull(super.peek());
+    }
+
+    /**
+     * Gets a stream with all values in this signal. This registers a dependency
+     * for both the structure of the list and the values of all child signals.
+     * 
+     * @return a stream of signal values, not <code>null</code>
+     */
+    public Stream<T> getValues() {
+        return get().stream().map(Signal::get);
+    }
+
+    /**
+     * Gets a stream with all values in this signal without registering any
+     * dependencies.
+     * 
+     * @return a stream of signal values, not <code>null</code>
+     */
+    public Stream<T> peekValues() {
+        return peek().stream().map(Signal::peek);
     }
 
     @Override
@@ -143,12 +194,113 @@ public class ListSignal<T>
 
     private ValueSignal<T> insertAtInternal(int index, T value) {
         assertLockHeld();
-        ValueSignal<T> entry = new ValueSignal<>(value);
+        ValueSignal<T> entry = new ValueSignal<>(value, equalityChecker);
         List<ValueSignal<T>> newEntries = new ArrayList<>(
                 Objects.requireNonNull(getSignalValue()));
         newEntries.add(index, entry);
         setSignalValue(Collections.unmodifiableList(newEntries));
         return entry;
+    }
+
+    private List<ValueSignal<T>> createSignals(Collection<? extends T> values) {
+        List<ValueSignal<T>> signals = new ArrayList<>(values.size());
+        for (T value : values) {
+            signals.add(new ValueSignal<>(value, equalityChecker));
+        }
+        return signals;
+    }
+
+    /**
+     * Inserts all values as the last entries in this list. All entries are
+     * added with a single change notification.
+     * <p>
+     * Individual null values are permitted if the element type allows null.
+     *
+     * @param values
+     *            the values to insert, not <code>null</code>
+     * @return an unmodifiable list of signals for the inserted entries
+     */
+    public List<ValueSignal<T>> insertAllLast(Collection<? extends T> values) {
+        Objects.requireNonNull(values, "Values must not be null");
+        if (values.isEmpty()) {
+            return List.of();
+        }
+        lock();
+        try {
+            checkPreconditions();
+            return insertAllAtInternal(
+                    Objects.requireNonNull(getSignalValue()).size(), values);
+        } finally {
+            unlock();
+        }
+    }
+
+    /**
+     * Inserts all values as the first entries in this list, preserving the
+     * order of the provided collection. All entries are added with a single
+     * change notification.
+     * <p>
+     * Individual null values are permitted if the element type allows null.
+     *
+     * @param values
+     *            the values to insert, not <code>null</code>
+     * @return an unmodifiable list of signals for the inserted entries
+     */
+    public List<ValueSignal<T>> insertAllFirst(Collection<? extends T> values) {
+        return insertAllAt(0, values);
+    }
+
+    /**
+     * Inserts all values at the given index in this list, preserving the order
+     * of the provided collection. All entries are added with a single change
+     * notification.
+     * <p>
+     * Individual null values are permitted if the element type allows null.
+     * <p>
+     * <b>Note:</b> This method should only be used in non-concurrent cases
+     * where the list structure is not being modified by other threads. The
+     * index is sensitive to concurrent modifications and may lead to unexpected
+     * results if the list is modified between determining the index and calling
+     * this method.
+     *
+     * @param index
+     *            the index at which to insert (0 for first, size() for last)
+     * @param values
+     *            the values to insert, not <code>null</code>
+     * @return an unmodifiable list of signals for the inserted entries
+     * @throws IndexOutOfBoundsException
+     *             if index is negative or greater than size()
+     */
+    public List<ValueSignal<T>> insertAllAt(int index,
+            Collection<? extends T> values) {
+        Objects.requireNonNull(values, "Values must not be null");
+        if (values.isEmpty()) {
+            return List.of();
+        }
+        lock();
+        try {
+            checkPreconditions();
+            List<ValueSignal<T>> currentEntries = Objects
+                    .requireNonNull(getSignalValue());
+            if (index < 0 || index > currentEntries.size()) {
+                throw new IndexOutOfBoundsException(
+                        "Index: " + index + ", Size: " + currentEntries.size());
+            }
+            return insertAllAtInternal(index, values);
+        } finally {
+            unlock();
+        }
+    }
+
+    private List<ValueSignal<T>> insertAllAtInternal(int index,
+            Collection<? extends T> values) {
+        assertLockHeld();
+        List<ValueSignal<T>> created = createSignals(values);
+        List<ValueSignal<T>> newEntries = new ArrayList<>(
+                Objects.requireNonNull(getSignalValue()));
+        newEntries.addAll(index, created);
+        setSignalValue(Collections.unmodifiableList(newEntries));
+        return Collections.unmodifiableList(created);
     }
 
     /**
@@ -169,6 +321,53 @@ public class ListSignal<T>
             if (newEntries.size() < entries.size()) {
                 setSignalValue(newEntries);
             }
+        } finally {
+            unlock();
+        }
+    }
+
+    /**
+     * Moves an existing entry to a new position in this list. The same
+     * {@code ValueSignal} instance is preserved — no new signal is created.
+     * <p>
+     * Does nothing if the entry is already at the target index.
+     * <p>
+     * <b>Note:</b> This method should only be used in non-concurrent cases
+     * where the list structure is not being modified by other threads. The
+     * index is sensitive to concurrent modifications and may lead to unexpected
+     * results if the list is modified between determining the index and calling
+     * this method.
+     *
+     * @param entry
+     *            the entry to move
+     * @param toIndex
+     *            the desired final index (0-based)
+     * @throws IllegalArgumentException
+     *             if the entry is not in the list
+     * @throws IndexOutOfBoundsException
+     *             if {@code toIndex} is negative or >= size
+     */
+    public void moveTo(ValueSignal<T> entry, int toIndex) {
+        lock();
+        try {
+            checkPreconditions();
+            List<ValueSignal<T>> entries = Objects
+                    .requireNonNull(getSignalValue());
+            int fromIndex = entries.indexOf(entry);
+            if (fromIndex == -1) {
+                throw new IllegalArgumentException("Entry is not in the list");
+            }
+            if (toIndex < 0 || toIndex >= entries.size()) {
+                throw new IndexOutOfBoundsException(
+                        "Index: " + toIndex + ", Size: " + entries.size());
+            }
+            if (fromIndex == toIndex) {
+                return;
+            }
+            List<ValueSignal<T>> newEntries = new ArrayList<>(entries);
+            newEntries.remove(fromIndex);
+            newEntries.add(toIndex, entry);
+            setSignalValue(Collections.unmodifiableList(newEntries));
         } finally {
             unlock();
         }

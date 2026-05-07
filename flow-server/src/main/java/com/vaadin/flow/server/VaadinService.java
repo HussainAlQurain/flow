@@ -59,6 +59,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import com.vaadin.flow.component.UI;
+import com.vaadin.flow.component.UIDetachedException;
 import com.vaadin.flow.di.DefaultInstantiator;
 import com.vaadin.flow.di.Instantiator;
 import com.vaadin.flow.di.InstantiatorFactory;
@@ -230,6 +231,7 @@ public abstract class VaadinService implements Serializable {
      *             if a problem occurs when creating the service
      */
     public void init() throws ServiceException {
+        JacksonUtils.checkJacksonCompatibility();
         doSetClassLoader();
         instantiator = createInstantiator();
 
@@ -373,8 +375,14 @@ public abstract class VaadinService implements Serializable {
                         task.run();
                     } else {
                         try {
-                            getExecutor()
-                                    .execute(() -> owner.access(task::run));
+                            getExecutor().execute(() -> {
+                                try {
+                                    owner.access(task::run);
+                                } catch (UIDetachedException e) {
+                                    // UI got detached while we were
+                                    // waiting to access it, ignore
+                                }
+                            });
                         } catch (Exception e) {
                             // submitted when executor is shut down, ignore
                         }
@@ -2546,10 +2554,12 @@ public abstract class VaadinService implements Serializable {
 
     /**
      * Returns a URL to the static resource at the given URI or null if no file
-     * found.
+     * found. The path must start with a {@code /} character for servlet-based
+     * implementations, as required by the Jakarta Servlet specification for
+     * {@code ServletContext.getResource()}.
      *
      * @param url
-     *            the URL for the resource
+     *            the URL for the resource, must start with {@code /}
      * @return the resource located at the named path, or <code>null</code> if
      *         there is no resource at that path
      */

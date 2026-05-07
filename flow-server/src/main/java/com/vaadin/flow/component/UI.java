@@ -32,6 +32,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.BaseJsonNode;
 
 import com.vaadin.flow.component.dependency.JsModule;
+import com.vaadin.flow.component.geolocation.Geolocation;
 import com.vaadin.flow.component.internal.JavaScriptNavigationStateRenderer;
 import com.vaadin.flow.component.internal.UIInternalUpdater;
 import com.vaadin.flow.component.internal.UIInternals;
@@ -70,6 +71,7 @@ import com.vaadin.flow.router.RouteParam;
 import com.vaadin.flow.router.RouteParameters;
 import com.vaadin.flow.router.Router;
 import com.vaadin.flow.router.RouterLayout;
+import com.vaadin.flow.router.RouterState;
 import com.vaadin.flow.router.internal.HasUrlParameterFormat;
 import com.vaadin.flow.router.internal.PathUtil;
 import com.vaadin.flow.server.Command;
@@ -83,6 +85,7 @@ import com.vaadin.flow.server.VaadinSessionState;
 import com.vaadin.flow.server.auth.AnonymousAllowed;
 import com.vaadin.flow.server.communication.PushConnection;
 import com.vaadin.flow.shared.Registration;
+import com.vaadin.flow.signals.Signal;
 import com.vaadin.flow.signals.local.ValueSignal;
 
 /**
@@ -132,7 +135,9 @@ public class UI extends Component
 
     private final UIInternals internals;
 
-    private final Page page = new Page(this);
+    private final Page page;
+
+    private final Geolocation geolocation;
 
     /*
      * Despite section 6 of RFC 4122, this particular use of UUID *is* adequate
@@ -163,6 +168,8 @@ public class UI extends Component
         getNode().getFeature(ElementData.class).setTag("body");
         Component.setElement(this, Element.get(getNode()));
         pushConfiguration = new PushConfigurationImpl(this);
+        page = new Page(this);
+        geolocation = new Geolocation(this);
     }
 
     /**
@@ -813,24 +820,59 @@ public class UI extends Component
     }
 
     /**
-     * Gets a signal that holds the current locale of this UI.
+     * Gets a read-only signal that holds the current locale of this UI.
      * <p>
-     * The signal is the source of truth for the locale. Use
-     * {@link ValueSignal#get()} to read the locale reactively (creates a
+     * Use {@link Signal#get()} to read the locale reactively (creates a
      * dependency when called inside a signal effect). Use {@link #getLocale()}
-     * for non-reactive reads.
-     * <p>
-     * Note that writing directly to the signal will not notify
+     * for non-reactive reads. To change the locale, use
+     * {@link #setLocale(Locale)} which also notifies
      * {@link com.vaadin.flow.i18n.LocaleChangeObserver LocaleChangeObserver}
-     * instances. Use {@link #setLocale(Locale)} if you need observers to be
-     * notified.
+     * instances.
+     * <p>
+     * The signal can be used for two-way binding with a field component by
+     * passing {@link #setLocale(Locale)} as the write callback:
      *
-     * @return a writable signal holding the current locale, never null
+     * <pre>
+     * localeDropdown.bindValue(ui.localeSignal(), ui::setLocale);
+     * </pre>
+     *
+     * @return a read-only signal holding the current locale, never null
      * @see #setLocale(Locale)
      * @see #getLocale()
      */
-    public ValueSignal<Locale> localeSignal() {
-        return localeSignal;
+    public Signal<Locale> localeSignal() {
+        return localeSignal.asReadonly();
+    }
+
+    /**
+     * Gets a read-only signal that holds the current {@link RouterState} of
+     * this UI.
+     * <p>
+     * The signal value is updated whenever a navigation completes, immediately
+     * before {@link AfterNavigationListener}s are notified, so reactive
+     * consumers and listeners observe the same state. Use {@link Signal#get()}
+     * to read reactively (creates a dependency when called inside a
+     * {@link Signal#effect}). Use {@link Signal#peek()} for a non-reactive
+     * snapshot.
+     * <p>
+     * Before the first navigation completes, the value is a {@code
+     * RouterState} with an empty {@link Location}, empty
+     * {@link RouteParameters}, an empty active chain and a {@code null}
+     * navigation target.
+     * <p>
+     * Fine-grained projections can be derived with {@link Signal#map}, for
+     * example:
+     *
+     * <pre>
+     * Signal&lt;Location&gt; locationSignal = ui.routerStateSignal()
+     *         .map(RouterState::location);
+     * </pre>
+     *
+     * @return a read-only signal holding the current router state, never
+     *         {@code null}
+     */
+    public Signal<RouterState> routerStateSignal() {
+        return internals.getRouterStateSignal();
     }
 
     /**
@@ -908,6 +950,16 @@ public class UI extends Component
      */
     public Page getPage() {
         return page;
+    }
+
+    /**
+     * Returns the {@link Geolocation} facade for this UI, used to read the end
+     * user's physical location from the browser.
+     *
+     * @return the Geolocation facade
+     */
+    public Geolocation getGeolocation() {
+        return geolocation;
     }
 
     /**
@@ -1281,6 +1333,10 @@ public class UI extends Component
     /**
      * Re-navigates to the current route. Also re-instantiates the route target
      * component, and optionally all layouts in the route chain.
+     * <p>
+     * In development mode, local signal field values are automatically
+     * transferred from the old component instance to the new one, preserving UI
+     * state across refreshes.
      *
      * @param refreshRouteChain
      *            {@code true} to refresh all layouts in the route chain,
@@ -1744,6 +1800,18 @@ public class UI extends Component
             window.dispatchEvent(new CustomEvent('vaadin-router-go', { detail: url}));
             """;
 
+    /**
+     * Reference to the client outlet element wrapper.
+     * <p>
+     * This field should not be set directly for any reason; assigning a new
+     * value has no effect on the application. It is maintained internally and
+     * will be removed in a future version.
+     *
+     * @deprecated Use {@link UIInternals#getWrapperElement()} through
+     *             {@code getInternals().getWrapperElement()} instead.
+     */
+    @Deprecated(forRemoval = true)
+    public Element wrapperElement;
     private NavigationState clientViewNavigationState;
     private boolean navigationInProgress = false;
 

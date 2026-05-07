@@ -47,6 +47,7 @@ import com.vaadin.flow.component.Tag;
 import com.vaadin.flow.component.UI;
 import com.vaadin.flow.component.dependency.JavaScript;
 import com.vaadin.flow.component.dependency.StyleSheet;
+import com.vaadin.flow.component.geolocation.GeolocationAvailability;
 import com.vaadin.flow.component.internal.ComponentMetaData.DependencyInfo;
 import com.vaadin.flow.component.page.ExtendedClientDetails;
 import com.vaadin.flow.component.page.Page;
@@ -56,6 +57,7 @@ import com.vaadin.flow.dom.ElementUtil;
 import com.vaadin.flow.dom.impl.BasicElementStateProvider;
 import com.vaadin.flow.function.DeploymentConfiguration;
 import com.vaadin.flow.function.SerializableConsumer;
+import com.vaadin.flow.internal.ActiveStyleSheetTracker;
 import com.vaadin.flow.internal.BundleUtils;
 import com.vaadin.flow.internal.ConstantPool;
 import com.vaadin.flow.internal.JacksonCodec;
@@ -75,8 +77,10 @@ import com.vaadin.flow.router.ListenerPriority;
 import com.vaadin.flow.router.Location;
 import com.vaadin.flow.router.NavigationTrigger;
 import com.vaadin.flow.router.Route;
+import com.vaadin.flow.router.RouteParameters;
 import com.vaadin.flow.router.Router;
 import com.vaadin.flow.router.RouterLayout;
+import com.vaadin.flow.router.RouterState;
 import com.vaadin.flow.router.internal.AfterNavigationHandler;
 import com.vaadin.flow.router.internal.BeforeEnterHandler;
 import com.vaadin.flow.router.internal.BeforeLeaveHandler;
@@ -86,6 +90,8 @@ import com.vaadin.flow.server.VaadinSession;
 import com.vaadin.flow.server.communication.PushConnection;
 import com.vaadin.flow.shared.Registration;
 import com.vaadin.flow.shared.communication.PushMode;
+import com.vaadin.flow.signals.Signal;
+import com.vaadin.flow.signals.local.ValueSignal;
 
 /**
  * Holds UI-specific methods and data which are intended for internal use by the
@@ -197,6 +203,12 @@ public class UIInternals implements Serializable {
     private Location viewLocation = new Location("");
     private ArrayList<HasElement> routerTargetChain = new ArrayList<>();
 
+    private final ValueSignal<RouterState> routerStateSignal = new ValueSignal<>(
+            new RouterState(new Location(""), RouteParameters.empty(),
+                    Collections.emptyList(), null));
+    private final Signal<RouterState> readonlyRouterStateSignal = routerStateSignal
+            .asReadonly();
+
     private HashMap<Class<?>, List<?>> listeners = new HashMap<>();
 
     private Location lastHandledNavigation = null;
@@ -229,6 +241,9 @@ public class UIInternals implements Serializable {
     private Component activeDragSourceComponent;
 
     private ExtendedClientDetails extendedClientDetails = null;
+
+    private final ValueSignal<GeolocationAvailability> geolocationAvailabilitySignal = new ValueSignal<>(
+            GeolocationAvailability.UNKNOWN);
 
     private ArrayDeque<Component> modalComponentStack;
 
@@ -971,6 +986,30 @@ public class UIInternals implements Serializable {
     }
 
     /**
+     * Gets the cached read-only {@link Signal} that holds the current
+     * {@link RouterState} for this UI. Backs
+     * {@link com.vaadin.flow.component.UI#routerStateSignal()}.
+     *
+     * @return the read-only router state signal, not <code>null</code>
+     */
+    public Signal<RouterState> getRouterStateSignal() {
+        return readonlyRouterStateSignal;
+    }
+
+    /**
+     * Updates the {@link RouterState} value held by this UI's router state
+     * signal. Called by the navigation pipeline whenever a navigation
+     * completes, immediately before {@link AfterNavigationListener}s are
+     * notified.
+     *
+     * @param state
+     *            the new router state, not <code>null</code>
+     */
+    public void updateRouterState(RouterState state) {
+        routerStateSignal.set(state);
+    }
+
+    /**
      * Gets the VaadinSession to which the related UI is attached.
      *
      * <p>
@@ -1050,6 +1089,13 @@ public class UIInternals implements Serializable {
 
         dependencies.getStyleSheets().forEach(styleSheet -> page
                 .addStyleSheet(styleSheet.value(), styleSheet.loadMode()));
+
+        VaadinService service = session.getService();
+        if (!service.getDeploymentConfiguration().isProductionMode()) {
+            dependencies.getStyleSheets()
+                    .forEach(styleSheet -> ActiveStyleSheetTracker.get(service)
+                            .trackAddForComponent(styleSheet.value()));
+        }
 
         warnForUnavailableBundledDependencies(componentClass, dependencies);
     }
@@ -1395,6 +1441,30 @@ public class UIInternals implements Serializable {
     }
 
     /**
+     * Returns the reactive signal holding the geolocation availability for this
+     * UI. Starts as {@link GeolocationAvailability#UNKNOWN} before the first
+     * client bootstrap report, then transitions to the value the browser
+     * reports and reflects subsequent updates. Application code reads it via
+     * {@link com.vaadin.flow.component.geolocation.Geolocation#availabilitySignal()}.
+     *
+     * @return the availability signal
+     */
+    public ValueSignal<GeolocationAvailability> getGeolocationAvailabilitySignal() {
+        return geolocationAvailabilitySignal;
+    }
+
+    /**
+     * Updates the geolocation availability signal. For framework use only.
+     *
+     * @param availability
+     *            the new availability
+     */
+    public void setGeolocationAvailability(
+            GeolocationAvailability availability) {
+        this.geolocationAvailabilitySignal.set(availability);
+    }
+
+    /**
      * Check if we have a modal component defined for the UI.
      *
      * @return {@code true} if modal component is defined
@@ -1534,8 +1604,9 @@ public class UIInternals implements Serializable {
      * generated.
      */
     public void createWrapperElement() {
-        if (wrapperElement == null) {
+        if (this.wrapperElement == null) {
             this.wrapperElement = new Element(getContainerTag());
+            getUI().wrapperElement = this.wrapperElement;
         }
     }
 

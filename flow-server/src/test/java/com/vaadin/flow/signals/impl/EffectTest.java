@@ -22,27 +22,45 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
+import com.vaadin.flow.component.UI;
+import com.vaadin.flow.internal.CurrentInstance;
+import com.vaadin.flow.server.VaadinRequest;
 import com.vaadin.flow.shared.Registration;
+import com.vaadin.flow.signals.MissingSignalUsageException;
 import com.vaadin.flow.signals.Signal;
 import com.vaadin.flow.signals.SignalTestBase;
 import com.vaadin.flow.signals.TestUtil;
 import com.vaadin.flow.signals.impl.UsageTracker.Usage;
+import com.vaadin.flow.signals.local.ValueSignal;
 import com.vaadin.flow.signals.shared.SharedListSignal;
 import com.vaadin.flow.signals.shared.SharedMapSignal;
 import com.vaadin.flow.signals.shared.SharedValueSignal;
 import com.vaadin.flow.signals.shared.SharedValueSignalTest.AsyncSharedValueSignal;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
-public class EffectTest extends SignalTestBase {
+class EffectTest extends SignalTestBase {
+
+    @Test
+    void newEffect_noSignalUsage_throws() {
+        assertThrows(MissingSignalUsageException.class, () -> {
+            Signal.unboundEffect(() -> {
+            });
+        });
+    }
 
     @Test
     void newEffect_actionIsRunOnce() {
+        var dependency = createDependency();
         AtomicInteger count = new AtomicInteger();
 
         Signal.unboundEffect(() -> {
+            dependency.get();
             count.incrementAndGet();
         });
 
@@ -51,9 +69,11 @@ public class EffectTest extends SignalTestBase {
 
     @Test
     void newEffect_closeImmediately_actionIsRunOnce() {
+        var dependency = createDependency();
         AtomicInteger count = new AtomicInteger();
 
         Signal.unboundEffect(() -> {
+            dependency.get();
             count.incrementAndGet();
         }).remove();
 
@@ -116,11 +136,13 @@ public class EffectTest extends SignalTestBase {
 
     @Test
     void changeTracking_effectStopsReadingValue_effectNotRunAgain() {
+        var dependency = createDependency();
         SharedValueSignal<String> signal = new SharedValueSignal<>("");
         ArrayList<String> invocations = new ArrayList<>();
         AtomicBoolean read = new AtomicBoolean(true);
 
         Signal.unboundEffect(() -> {
+            dependency.get();
             if (read.get()) {
                 invocations.add(signal.get());
             } else {
@@ -140,11 +162,13 @@ public class EffectTest extends SignalTestBase {
 
     @Test
     void changeTracking_effectReadsThrougUntracked_effectNotRunAgain() {
+        var dependency = createDependency();
         SharedValueSignal<String> signal = new SharedValueSignal<>("");
         ArrayList<String> invocations = new ArrayList<>();
         AtomicBoolean read = new AtomicBoolean(true);
 
         Signal.unboundEffect(() -> {
+            dependency.get();
             if (read.get()) {
                 invocations.add(signal.get());
             } else {
@@ -192,24 +216,6 @@ public class EffectTest extends SignalTestBase {
         });
 
         assertEquals(List.of("", "second"), invocations);
-    }
-
-    @Test
-    void changeTracking_multipleSignalsInTransaction_effectRunOnce() {
-        SharedValueSignal<String> signal1 = new SharedValueSignal<>("");
-        SharedValueSignal<String> signal2 = new SharedValueSignal<>("");
-        ArrayList<String> invocations = new ArrayList<>();
-
-        Signal.unboundEffect(() -> {
-            invocations.add(signal1.get() + signal2.get());
-        });
-
-        Signal.runInTransaction(() -> {
-            signal1.set("one ");
-            signal2.set("two");
-        });
-
-        assertEquals(List.of("", "one two"), invocations);
     }
 
     @Test
@@ -292,6 +298,7 @@ public class EffectTest extends SignalTestBase {
     }
 
     @Test
+    @SuppressWarnings("NullAway") // Deliberately testing null value behavior
     void changeTracking_changeValueToNull_effectTriggered() {
         SharedValueSignal<String> signal = new SharedValueSignal<>("initial");
         ArrayList<String> invocations = new ArrayList<>();
@@ -403,8 +410,10 @@ public class EffectTest extends SignalTestBase {
     void exceptionHandling_effectThrowsException_otherEffectsWork() {
         SharedValueSignal<String> signal = new SharedValueSignal<>("initial");
 
+        var dependency = createDependency();
         RuntimeException exception = new RuntimeException("Expected exception");
         Signal.unboundEffect(() -> {
+            dependency.get();
             throw exception;
         });
 
@@ -445,10 +454,10 @@ public class EffectTest extends SignalTestBase {
         Signal.unboundEffect(() -> {
             other.set(signal.get());
         });
-        assertEquals("signal", other.get());
+        assertEquals("signal", other.peek());
 
         signal.set("update");
-        assertEquals("update", other.get());
+        assertEquals("update", other.peek());
     }
 
     @Test
@@ -547,6 +556,190 @@ public class EffectTest extends SignalTestBase {
     }
 
     @Test
+    void setDispatcher_changesDispatcherUsedForSubsequentRuns() {
+        SharedValueSignal<String> signal = new SharedValueSignal<>("initial");
+        ArrayList<String> dispatcherLog = new ArrayList<>();
+        ArrayList<String> invocations = new ArrayList<>();
+
+        Effect effect = new Effect(() -> {
+            invocations.add(signal.get());
+        }, Runnable::run);
+        assertEquals(List.of("initial"), invocations);
+
+        effect.passivate();
+
+        // Switch to a dispatcher that records calls
+        effect.setDispatcher(command -> {
+            dispatcherLog.add("dispatched");
+            command.run();
+        });
+
+        signal.set("updated");
+        effect.activate();
+        // activate() calls revalidate() directly (not via the dispatcher)
+        // when there are changes, so the dispatcher is not invoked here
+        assertEquals(List.of("initial", "updated"), invocations,
+                "Effect should re-run with new value after setDispatcher + activate");
+        assertEquals(0, dispatcherLog.size(),
+                "Dispatcher is not used by activate() directly");
+
+        // The new dispatcher IS used for subsequent signal change notifications
+        signal.set("final");
+        assertEquals(List.of("initial", "updated", "final"), invocations,
+                "Effect should continue using the new dispatcher");
+        assertEquals(1, dispatcherLog.size(),
+                "New dispatcher should have been used for signal change");
+    }
+
+    @Test
+    void passivateActivate_noChanges_callbackNotReRun() {
+        SharedValueSignal<String> signal = new SharedValueSignal<>("initial");
+        ArrayList<String> invocations = new ArrayList<>();
+
+        Effect effect = new Effect(() -> {
+            invocations.add(signal.get());
+        });
+        assertEquals(List.of("initial"), invocations);
+
+        effect.passivate();
+        signal.set("initial"); // no-op change
+        effect.activate();
+        assertEquals(List.of("initial"), invocations,
+                "Callback should not re-run when nothing changed");
+
+        signal.set("update");
+        assertEquals(List.of("initial", "update"), invocations,
+                "Effect should remain active after activate");
+    }
+
+    @Test
+    void passivateActivate_withChanges_callbackReRun() {
+        SharedValueSignal<String> signal = new SharedValueSignal<>("initial");
+        ArrayList<String> invocations = new ArrayList<>();
+
+        Effect effect = new Effect(() -> {
+            invocations.add(signal.get());
+        });
+        assertEquals(List.of("initial"), invocations);
+
+        effect.passivate();
+        signal.set("changed");
+        effect.activate();
+        assertEquals(List.of("initial", "changed"), invocations,
+                "Callback should re-run when dependency changed");
+    }
+
+    @Test
+    void passivateActivate_noChanges_nextChangeIsNotInitialRun() {
+        SharedValueSignal<String> signal = new SharedValueSignal<>("initial");
+        List<Boolean> initialRuns = new ArrayList<>();
+
+        Effect effect = new Effect(ctx -> {
+            signal.get();
+            initialRuns.add(ctx.isInitialRun());
+        });
+        assertEquals(List.of(true), initialRuns);
+
+        effect.passivate();
+        effect.activate();
+
+        signal.set("update");
+        assertEquals(List.of(true, false), initialRuns,
+                "Change after activate without changes should not be initial run");
+    }
+
+    @Test
+    void passivateActivate_racyChangeDuringReRegister_isInitialRunTrue() {
+        AtomicBoolean injectChange = new AtomicBoolean(false);
+
+        SharedValueSignal<String> signal = new SharedValueSignal<>("initial") {
+            @Override
+            protected Usage createUsage(Transaction transaction) {
+                Usage usage = super.createUsage(transaction);
+
+                return new Usage() {
+                    @Override
+                    public boolean hasChanges() {
+                        return usage.hasChanges();
+                    }
+
+                    @Override
+                    public Registration onNextChange(
+                            TransientListener listener) {
+                        if (injectChange.compareAndSet(true, false)) {
+                            set("sneaky");
+                        }
+                        return usage.onNextChange(listener);
+                    }
+                };
+            }
+        };
+
+        List<Boolean> initialRuns = new ArrayList<>();
+
+        Effect effect = new Effect(ctx -> {
+            signal.get();
+            initialRuns.add(ctx.isInitialRun());
+        });
+        assertEquals(List.of(true), initialRuns);
+
+        effect.passivate();
+        injectChange.set(true);
+        effect.activate();
+
+        assertEquals(List.of(true, true), initialRuns,
+                "Change during activation should run with isInitialRun=true");
+    }
+
+    @Test
+    void passivateActivate_asyncDispatcher_racyChange_isInitialRunTrue() {
+        TestExecutor dispatcher = useTestEffectDispatcher();
+        AtomicBoolean injectChange = new AtomicBoolean(false);
+
+        SharedValueSignal<String> signal = new SharedValueSignal<>("initial") {
+            @Override
+            protected Usage createUsage(Transaction transaction) {
+                Usage usage = super.createUsage(transaction);
+
+                return new Usage() {
+                    @Override
+                    public boolean hasChanges() {
+                        return usage.hasChanges();
+                    }
+
+                    @Override
+                    public Registration onNextChange(
+                            TransientListener listener) {
+                        if (injectChange.compareAndSet(true, false)) {
+                            set("sneaky");
+                        }
+                        return usage.onNextChange(listener);
+                    }
+                };
+            }
+        };
+
+        List<Boolean> initialRuns = new ArrayList<>();
+
+        Effect effect = new Effect(ctx -> {
+            signal.get();
+            initialRuns.add(ctx.isInitialRun());
+        });
+        dispatcher.runPendingTasks();
+        assertEquals(List.of(true), initialRuns);
+
+        effect.passivate();
+        injectChange.set(true);
+        effect.activate();
+        // Revalidation is dispatched asynchronously; firstRun must not
+        // be reset before the dispatcher runs.
+        dispatcher.runPendingTasks();
+
+        assertEquals(List.of(true, true), initialRuns,
+                "Racy change with async dispatcher should run with isInitialRun=true");
+    }
+
+    @Test
     void infiniteLoopDetection_concurrentSignalWrite_notDetectedAsLoop() {
         TestExecutor dispatcher = useTestEffectDispatcher();
         List<String> invocations = new ArrayList<>();
@@ -587,5 +780,208 @@ public class EffectTest extends SignalTestBase {
 
         dispatcher.runPendingTasks();
         assertEquals(List.of("signal", "update"), invocations);
+    }
+
+    @Test
+    void ownerUI_sameUICurrent_notBackgroundChange() {
+        UI ui = Mockito.mock(UI.class);
+        UI.setCurrent(ui);
+
+        ValueSignal<String> signal = new ValueSignal<>("hello");
+        List<Boolean> backgroundChanges = new ArrayList<>();
+
+        Effect effect = new Effect(ctx -> {
+            signal.get();
+            backgroundChanges.add(ctx.isBackgroundChange());
+        }, Runnable::run);
+        effect.setOwnerUI(ui);
+
+        assertEquals(1, backgroundChanges.size());
+        assertFalse(backgroundChanges.get(0));
+
+        signal.set("update");
+
+        assertEquals(2, backgroundChanges.size());
+        assertFalse(backgroundChanges.get(1),
+                "Change with same UI should not be background");
+    }
+
+    @Test
+    void ownerUI_noUICurrent_isBackgroundChange() {
+        UI ui = Mockito.mock(UI.class);
+        UI.setCurrent(ui);
+
+        ValueSignal<String> signal = new ValueSignal<>("hello");
+        List<Boolean> backgroundChanges = new ArrayList<>();
+
+        Effect effect = new Effect(ctx -> {
+            signal.get();
+            backgroundChanges.add(ctx.isBackgroundChange());
+        }, Runnable::run);
+        effect.setOwnerUI(ui);
+
+        assertEquals(1, backgroundChanges.size());
+
+        UI.setCurrent(null);
+        signal.set("from background");
+
+        assertEquals(2, backgroundChanges.size());
+        assertTrue(backgroundChanges.get(1),
+                "Change without UI should be background");
+    }
+
+    @Test
+    void ownerUI_differentUICurrent_isBackgroundChange() {
+        UI uiA = Mockito.mock(UI.class);
+        UI uiB = Mockito.mock(UI.class);
+
+        ValueSignal<String> signal = new ValueSignal<>("initial");
+        List<Boolean> backgroundChangesA = new ArrayList<>();
+        List<Boolean> backgroundChangesB = new ArrayList<>();
+
+        UI.setCurrent(uiA);
+        Effect effectA = new Effect(ctx -> {
+            signal.get();
+            backgroundChangesA.add(ctx.isBackgroundChange());
+        }, Runnable::run);
+        effectA.setOwnerUI(uiA);
+
+        UI.setCurrent(uiB);
+        Effect effectB = new Effect(ctx -> {
+            signal.get();
+            backgroundChangesB.add(ctx.isBackgroundChange());
+        }, Runnable::run);
+        effectB.setOwnerUI(uiB);
+
+        assertEquals(1, backgroundChangesA.size());
+        assertEquals(1, backgroundChangesB.size());
+
+        // User A modifies the signal
+        UI.setCurrent(uiA);
+        signal.set("from user A");
+
+        assertEquals(2, backgroundChangesA.size());
+        assertFalse(backgroundChangesA.get(1),
+                "Change from own UI should not be background");
+
+        assertEquals(2, backgroundChangesB.size());
+        assertTrue(backgroundChangesB.get(1),
+                "Change from another UI should be background");
+    }
+
+    @Test
+    void noOwnerUI_fallsBackToVaadinRequestCheck() {
+        VaadinRequest mockRequest = Mockito.mock(VaadinRequest.class);
+        CurrentInstance.set(VaadinRequest.class, mockRequest);
+
+        ValueSignal<String> signal = new ValueSignal<>("hello");
+        List<Boolean> backgroundChanges = new ArrayList<>();
+
+        // Effect without ownerUI (like Signal.unboundEffect)
+        new Effect(ctx -> {
+            signal.get();
+            backgroundChanges.add(ctx.isBackgroundChange());
+        }, Runnable::run);
+
+        assertEquals(1, backgroundChanges.size());
+        assertFalse(backgroundChanges.get(0));
+
+        // Change with VaadinRequest present — not background
+        signal.set("with request");
+
+        assertEquals(2, backgroundChanges.size());
+        assertFalse(backgroundChanges.get(1),
+                "Change with VaadinRequest should not be background");
+
+        // Clear VaadinRequest — background
+        CurrentInstance.set(VaadinRequest.class, null);
+        signal.set("without request");
+
+        assertEquals(3, backgroundChanges.size());
+        assertTrue(backgroundChanges.get(2),
+                "Change without VaadinRequest should be background");
+    }
+
+    @Test
+    void changeTracking_readSameSignalMultipleTimes_effectRunOnlyOnce() {
+        SharedValueSignal<String> signal = new SharedValueSignal<>("initial");
+        ArrayList<String> invocations = new ArrayList<>();
+
+        Signal.unboundEffect(() -> {
+            invocations.add(signal.get());
+            signal.get();
+            signal.get();
+        });
+
+        assertEquals(List.of("initial"), invocations);
+
+        signal.set("update");
+        assertEquals(List.of("initial", "update"), invocations);
+
+        signal.set("again");
+        assertEquals(List.of("initial", "update", "again"), invocations);
+    }
+
+    @Test
+    void changeTracking_readMultipleDifferentSignals_effectRunsOncePerChange() {
+        SharedValueSignal<String> signal1 = new SharedValueSignal<>("a");
+        SharedValueSignal<String> signal2 = new SharedValueSignal<>("b");
+        ArrayList<String> invocations = new ArrayList<>();
+
+        Signal.unboundEffect(() -> {
+            invocations.add(signal1.get() + signal2.get());
+        });
+
+        assertEquals(List.of("ab"), invocations);
+
+        signal1.set("A");
+        assertEquals(List.of("ab", "Ab"), invocations);
+
+        signal2.set("B");
+        assertEquals(List.of("ab", "Ab", "AB"), invocations);
+    }
+
+    @Test
+    void changeTracking_multipleReadsFromTwoSignals_eachSignalChangeTriggersEffectOnce() {
+        SharedValueSignal<String> signal1 = new SharedValueSignal<>("a");
+        SharedValueSignal<Integer> signal2 = new SharedValueSignal<>(1);
+        AtomicInteger effectRunCount = new AtomicInteger(0);
+        ArrayList<String> invocations = new ArrayList<>();
+
+        Signal.unboundEffect(() -> {
+            effectRunCount.incrementAndGet();
+            // Read signal1 three times
+            String s1 = signal1.get();
+            signal1.get();
+            signal1.get();
+            // Read signal2 two times
+            Integer s2 = signal2.get();
+            signal2.get();
+            invocations.add(s1 + ":" + s2);
+        });
+
+        assertEquals(1, effectRunCount.get(),
+                "Effect should run exactly once initially");
+        assertEquals(List.of("a:1"), invocations);
+
+        signal1.set("b");
+        assertEquals(2, effectRunCount.get(),
+                "Effect should run exactly once when signal1 changes (despite 3 reads)");
+        assertEquals(List.of("a:1", "b:1"), invocations);
+
+        signal2.set(2);
+        assertEquals(3, effectRunCount.get(),
+                "Effect should run exactly once when signal2 changes (despite 2 reads)");
+        assertEquals(List.of("a:1", "b:1", "b:2"), invocations);
+
+        signal1.set("c");
+        assertEquals(4, effectRunCount.get(),
+                "Effect should run exactly once when signal1 changes again");
+        assertEquals(List.of("a:1", "b:1", "b:2", "c:2"), invocations);
+
+        signal2.set(3);
+        assertEquals(5, effectRunCount.get(),
+                "Effect should run exactly once when signal2 changes again");
+        assertEquals(List.of("a:1", "b:1", "b:2", "c:2", "c:3"), invocations);
     }
 }
