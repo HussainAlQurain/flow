@@ -299,16 +299,17 @@ public final class Clipboard implements Serializable {
 
     /**
      * Installs a click handler on {@code trigger} that copies the image
-     * referenced by {@code imageSource} to the clipboard. The image's
-     * {@code src} attribute is fetched on the client side and written to the
-     * clipboard as the original blob's MIME type.
+     * referenced by {@code imageSource} to the clipboard. The image is drawn to
+     * a canvas on the client side and written to the clipboard as
+     * {@code image/png} — the only format every browser's asynchronous
+     * Clipboard API accepts on write. The source can therefore be any
+     * rasterizable format ({@code image/png}, {@code image/jpeg},
+     * {@code image/svg+xml}, ...) as long as it has intrinsic dimensions.
      * <p>
-     * If the source's blob type is not one the browser accepts on the clipboard
-     * (currently only {@code image/png} on most browsers), the write may fail;
-     * subscribe to availability if you need to gate the control. The image must
-     * be reachable from the browser's same-origin policy or served with a CORS
-     * header that permits the page's origin — otherwise the {@code fetch} will
-     * fail.
+     * For cross-origin images, the {@code <img>} must have been loaded with
+     * {@code crossorigin="anonymous"} and the server must respond with the
+     * appropriate CORS headers — otherwise the canvas is tainted and the write
+     * fails. Same-origin images and {@code data:} URLs always work.
      *
      * @param trigger
      *            the component whose clicks trigger the copy, not {@code null}
@@ -344,7 +345,7 @@ public final class Clipboard implements Serializable {
      * Like {@link #copyImageOnClick(Component, Component)} but with server-side
      * callbacks invoked when the browser reports success or failure of the
      * clipboard write. The error callback fires for any step in the pipeline
-     * (image fetch, blob conversion, clipboard write) — the failure is not
+     * (canvas conversion, PNG encoding, clipboard write) — the failure is not
      * distinguished by stage.
      *
      * @param trigger

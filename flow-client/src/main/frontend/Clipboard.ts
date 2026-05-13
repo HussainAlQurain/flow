@@ -163,6 +163,57 @@ function installPasteHandler(element: HTMLElement): void {
   element.addEventListener('paste', state.pasteHandler);
 }
 
+// Re-encodes the image as a PNG blob. `navigator.clipboard.write` only
+// accepts a handful of MIME types across browsers (image/png is the one
+// universally supported), so we cannot ship the original bytes when the
+// source is e.g. SVG or JPEG. Drawing the already-decoded <img> onto a
+// canvas avoids a second network fetch and works for any rasterizable
+// source (PNG, JPEG, GIF, SVG with intrinsic size, ...).
+//
+// The returned promise is fed directly to `new ClipboardItem(...)` so the
+// browser awaits it after the synchronous `clipboard.write` call. This is
+// required by Safari, which consumes user activation on the first await
+// inside the click handler — building the blob synchronously would lose
+// the gesture and the write would be rejected.
+function imageToPngBlob(img: HTMLImageElement): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
+    const draw = () => {
+      try {
+        const width = img.naturalWidth || img.width;
+        const height = img.naturalHeight || img.height;
+        if (!width || !height) {
+          reject(new Error('image has no intrinsic size'));
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('2D canvas context not available'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob((png) => {
+          if (png) {
+            resolve(png);
+          } else {
+            reject(new Error('canvas.toBlob returned null'));
+          }
+        }, 'image/png');
+      } catch (err) {
+        reject(err);
+      }
+    };
+    if (img.complete && img.naturalWidth > 0) {
+      draw();
+    } else {
+      img.addEventListener('load', draw, { once: true });
+      img.addEventListener('error', () => reject(new Error('image load failed')), { once: true });
+    }
+  });
+}
+
 function releasePasteHandler(element: HTMLElement): void {
   const state = elementState.get(element);
   if (!state || !state.pasteHandler) {
@@ -237,18 +288,18 @@ $wnd.Vaadin.Flow.clipboard = {
     removeClickHandler(element);
     const state = stateOf(element);
     state.image = image;
-    state.clickHandler = async () => {
-      const src = (state.image as HTMLImageElement | undefined)?.src;
-      if (!src) {
+    state.clickHandler = () => {
+      const img = state.image as HTMLImageElement | undefined;
+      if (!img?.src) {
+        console.debug('clipboard.copyImage: image has no src');
         return;
       }
-      try {
-        const response = await fetch(src);
-        const blob = await response.blob();
-        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
-      } catch (err) {
-        console.debug('clipboard.copyImage failed', err);
-      }
+      const blobPromise = imageToPngBlob(img);
+      // Pass the promise to ClipboardItem and call write() synchronously so
+      // Safari accepts the user gesture; the browser awaits the blob.
+      navigator.clipboard
+        .write([new ClipboardItem({ 'image/png': blobPromise })])
+        .catch((err) => console.debug('clipboard.copyImage failed', err));
     };
     element.addEventListener('click', state.clickHandler);
   },
@@ -262,20 +313,18 @@ $wnd.Vaadin.Flow.clipboard = {
     removeClickHandler(element);
     const state = stateOf(element);
     state.image = image;
-    state.clickHandler = async () => {
-      const src = (state.image as HTMLImageElement | undefined)?.src;
-      if (!src) {
+    state.clickHandler = () => {
+      const img = state.image as HTMLImageElement | undefined;
+      if (!img?.src) {
+        console.debug('clipboard.copyImage: image has no src');
         onError();
         return;
       }
-      try {
-        const response = await fetch(src);
-        const blob = await response.blob();
-        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
-        onSuccess();
-      } catch (_err) {
-        onError();
-      }
+      const blobPromise = imageToPngBlob(img);
+      navigator.clipboard.write([new ClipboardItem({ 'image/png': blobPromise })]).then(
+        () => onSuccess(),
+        () => onError()
+      );
     };
     element.addEventListener('click', state.clickHandler);
   },
